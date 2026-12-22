@@ -1,0 +1,268 @@
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QApplication
+
+from twitch_meme_clipper.gui.ai_panel import AiPanel
+from twitch_meme_clipper.gui.app import apply_dark_palette
+from twitch_meme_clipper.gui.chat_panel import ChatPanel
+from twitch_meme_clipper.gui.clips_panel import ClipsPanel, format_ms
+from twitch_meme_clipper.gui.main_window import MainWindow
+from twitch_meme_clipper.gui.playback_controls import (
+    PlaybackControlsWidget,
+    format_hms,
+    ms_to_qtime,
+    qtime_to_ms,
+)
+from twitch_meme_clipper.gui.setup_panel import SetupPanel
+from twitch_meme_clipper.gui.twitch_vod_dialog import TwitchVodDialog
+from twitch_meme_clipper.models import ClipSegment, MemeAnalysis, TranscriptResult
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    apply_dark_palette(app)
+    yield app
+
+
+def test_format_ms():
+    assert format_ms(500) == "00:00.500"
+    assert format_ms(5000) == "00:05.000"
+    assert format_ms(65000) == "01:05.000"
+    assert format_ms(3661000) == "01:01:01.000"
+
+
+def test_playback_controls(qapp):
+    assert format_hms(5000) == "00:00:05"
+    qtime = ms_to_qtime(125000)
+    assert qtime_to_ms(qtime) == 125000
+
+    widget = PlaybackControlsWidget()
+    widget.set_duration_ms(60000)
+    widget.set_position_ms(15000)
+    widget.set_range_ms(2000, 12000)
+    widget.set_playing(True)
+    widget.set_loop_checked(True)
+    assert widget.chk_loop.isChecked()
+
+
+def test_clips_panel(qapp):
+    panel = ClipsPanel()
+    panel.update_selection(1000, 6000)
+    
+    clip1 = ClipSegment(
+        id="test1",
+        title="Test Clip Approved",
+        start_ms=1000,
+        end_ms=6000,
+        status="approved",
+    )
+    clip2 = ClipSegment(
+        id="test2",
+        title="Test Clip Rejected",
+        start_ms=7000,
+        end_ms=10000,
+        status="rejected",
+    )
+    panel.set_clips([clip1, clip2])
+    assert panel.table.rowCount() == 2
+    assert panel.table.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+    assert panel.btn_prune_rejected is not None
+
+    # Test ExtendedSelection and selected_clip_ids()
+    panel.table.clearSelection()
+    from PySide6.QtCore import QItemSelectionModel
+    panel.table.selectionModel().select(
+        panel.table.model().index(0, 0),
+        QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+    )
+    panel.table.selectionModel().select(
+        panel.table.model().index(1, 0),
+        QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+    )
+    selected_ids = panel.selected_clip_ids()
+    assert selected_ids == ["test1", "test2"]
+
+    # Test TaskProgressWidget
+    from twitch_meme_clipper.gui.task_progress_widget import TaskProgressWidget
+    tp = TaskProgressWidget()
+    assert not tp.isVisible()
+    tp.start_task("Test Task", total=10, cancellable=True, detail="Starting...")
+    assert tp.isVisible()
+    assert tp.lbl_task.text() == "Test Task"
+    assert tp.progress_bar.maximum() == 10
+    tp.update_progress(5, 10, detail="Halfway", percent=50)
+    assert tp.progress_bar.value() == 50
+    assert tp.lbl_detail.text() == "Halfway"
+    
+    cancelled = [False]
+    tp.cancel_requested.connect(lambda: cancelled.__setitem__(0, True))
+    tp.btn_cancel.click()
+    assert cancelled[0] is True
+
+    tp.finish_task()
+    assert not tp.isVisible()
+
+
+def test_ai_panel(qapp):
+    panel = AiPanel()
+    settings = panel.get_settings()
+    assert "stt_model" in settings
+    assert "llm_model" in settings
+
+    panel.set_progress(True, 2, 3, "Krok 2/3")
+    assert not panel.progress_bar.isHidden()
+    panel.set_progress(False, message="Gotowe")
+    assert panel.progress_bar.isHidden()
+    assert panel.status_label.text() == "Gotowe"
+
+    transcript = TranscriptResult(model="openai/whisper-large-v3-turbo", text="Test transcript", segments=[])
+    panel.set_transcript(transcript)
+    assert panel.current_transcript() == transcript
+
+    analysis = MemeAnalysis(
+        title="Test Meme",
+        start_ms=1000,
+        end_ms=4000,
+        verdict="accept",
+        score=85,
+        confidence=0.9,
+        category="humor",
+        explanation="Very funny",
+        model="test-model",
+    )
+    panel.set_analysis(analysis)
+    assert panel.current_analysis() == analysis
+
+
+def test_main_window(qapp):
+    window = MainWindow()
+    assert window.windowTitle() == "Twitch Meme Clipper — Edytor klipów"
+    assert window.right_tab_widget.count() == 3
+    window.close()
+
+
+def test_setup_panel(qapp, tmp_path):
+    ini_path = tmp_path / "test.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    
+    panel1 = SetupPanel(settings=settings)
+    panel1.api_key_edit.setText("sk-or-v1-testkey123")
+    panel1.stt_combo.setCurrentText("openai/whisper-large-v3")
+    panel1.language_combo.setCurrentText("en")
+    panel1.provider_combo.setCurrentText("groq")
+    panel1.llm_combo.setCurrentText("anthropic/claude-3.5-sonnet")
+    panel1.cli_edit.setText("C:/tools/TwitchDownloaderCLI.exe")
+    panel1.ffmpeg_edit.setText("C:/tools/ffmpeg.exe")
+    panel1.projects_dir_edit.setText(str(tmp_path / "my_projects"))
+    
+    saved_cfg = panel1.save_settings()
+    assert saved_cfg["api_key"] == "sk-or-v1-testkey123"
+
+    panel2 = SetupPanel(settings=settings)
+    cfg2 = panel2.get_settings()
+    assert cfg2["api_key"] == "sk-or-v1-testkey123"
+    assert cfg2["stt_model"] == "openai/whisper-large-v3"
+    assert cfg2["language"] == "en"
+    assert cfg2["provider"] == "groq"
+    assert cfg2["llm_model"] == "anthropic/claude-3.5-sonnet"
+    assert cfg2["twitch_downloader_cli"] == "C:/tools/TwitchDownloaderCLI.exe"
+    assert cfg2["ffmpeg_bin"] == "C:/tools/ffmpeg.exe"
+    assert cfg2["default_projects_dir"] == str(tmp_path / "my_projects")
+
+
+def test_twitch_vod_dialog(qapp, tmp_path):
+    dialog = TwitchVodDialog()
+    assert hasattr(dialog, "progress_bar")
+    assert hasattr(dialog, "status_label")
+    dialog.url_edit.setText("https://www.twitch.tv/videos/12345678")
+    dialog.dir_edit.setText(str(tmp_path))
+    dialog.chk_chat.setChecked(False)
+    dialog.chk_audio.setChecked(False)
+    dialog.chk_video.setChecked(False)
+
+    dialog._on_start()
+    res = dialog.created_project()
+    assert res is not None
+    proj, proj_path = res
+    assert proj.vod_id == "12345678"
+    assert proj.vod_url == "https://www.twitch.tv/videos/12345678"
+    assert proj_path.exists()
+    dialog.close()
+
+
+def test_chat_panel(qapp, tmp_path):
+    chat_file = tmp_path / "chat.json"
+    chat_data = {
+        "comments": [
+            {"content_offset_seconds": 5.0, "commenter": {"display_name": "Alice"}, "message": {"body": "Hello xD"}},
+            {"content_offset_seconds": 15.0, "commenter": {"display_name": "Bob"}, "message": {"body": "KEKW chat"}},
+            {"content_offset_seconds": 30.0, "commenter": {"display_name": "Charlie"}, "message": {"body": " PogChamp"}},
+        ]
+    }
+    chat_file.write_text(str(chat_data).replace("'", '"'), encoding="utf-8")
+
+    panel = ChatPanel()
+    count = panel.load_chat_file(chat_file)
+    assert count == 3
+
+    panel.sync_to_position_ms(16000)
+    assert panel._last_synced_row == 1
+
+    panel.search_edit.setText("xD")
+    assert panel.table.rowCount() == 1
+    assert panel._filtered_entries[0].text == "Hello xD"
+    panel.close()
+
+
+def test_task_progress_widget(qapp):
+    from twitch_meme_clipper.gui.task_progress_widget import TaskProgressWidget
+
+    widget = TaskProgressWidget()
+    cancelled = []
+    widget.cancel_requested.connect(lambda: cancelled.append(True))
+    widget.start_task("Eksport klipów", total=3, cancellable=True, detail="Start")
+    assert widget.lbl_task.text() == "Eksport klipów"
+    assert widget.progress_bar.maximum() == 3
+    widget.update_progress(2, 3, detail="2/3: Klip", percent=66)
+    assert widget.progress_bar.value() == 66
+    widget.btn_cancel.click()
+    assert cancelled == [True]
+    widget.finish_task()
+    assert not widget.isVisible()
+
+
+def test_main_window_project_roundtrip(qapp, tmp_path):
+    from twitch_meme_clipper.models import ClipProject
+    from twitch_meme_clipper.storage.project_io import save_project
+
+    chat_file = tmp_path / "chat.json"
+    chat_file.write_text(
+        '{"comments": [{"content_offset_seconds": 10.0, "commenter": {"display_name": "U1"}, "message": {"body": "KEKW"}}]}',
+        encoding="utf-8",
+    )
+    proj_file = tmp_path / "project.clipproj.json"
+    proj = ClipProject(
+        vod_id="999",
+        vod_url="https://www.twitch.tv/videos/999",
+        chat_path=str(chat_file),
+        clips=[ClipSegment(title="Test 1", start_ms=5000, end_ms=20000)],
+    )
+    save_project(proj, proj_file)
+
+    w = MainWindow()
+    w.load_project_file(proj_file)
+    assert len(w.clips) == 1
+    assert w.chat_panel.table.rowCount() == 1
+    w.on_duration_changed(60000)
+    w.on_main_loop_toggled(True)
+    w.set_in_at_current()
+    w._save_current_project()
+    w.close()

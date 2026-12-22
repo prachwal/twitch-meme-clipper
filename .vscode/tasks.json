@@ -1,0 +1,29 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "type": "shell",
+      "label": "Run Twitch Meme Clipper GUI",
+      "command": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "args": ["-m", "twitch_meme_clipper.gui.app"],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "type": "shell",
+      "label": "Run Pytest",
+      "command": "${workspaceFolder}/.venv/Scripts/pytest.exe",
+      "args": ["-v"],
+      "group": "test"
+    },
+    {
+      "type": "shell",
+      "label": "Run Ruff Check",
+      "command": "${workspaceFolder}/.venv/Scripts/ruff.exe",
+      "args": ["check", "src", "tests"],
+      "group": "none"
+    }
+  ]
+}

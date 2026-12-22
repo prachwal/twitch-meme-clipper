@@ -1,0 +1,337 @@
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QProgressBar,
+    QPushButton,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from twitch_meme_clipper.models import ClipSegment
+
+
+def format_ms(ms: int) -> str:
+    total_ms = max(0, ms)
+    millis = total_ms % 1000
+    total_sec = total_ms // 1000
+    secs = total_sec % 60
+    total_min = total_sec // 60
+    mins = total_min % 60
+    hours = total_min // 60
+
+    if hours > 0:
+        return f"{hours:02d}:{mins:02d}:{secs:02d}.{millis:03d}"
+    else:
+        return f"{mins:02d}:{secs:02d}.{millis:03d}"
+
+
+class ClipsPanel(QWidget):
+    set_in_clicked = Signal()
+    set_out_clicked = Signal()
+    preview_loop_toggled = Signal(bool)
+    add_clip_requested = Signal(str)  # title
+    detect_chat_clicked = Signal()
+    detect_chat_params_requested = Signal(int, int, int)  # window_sec, min_unique_users, max_peaks
+    analyze_selected_ai_requested = Signal(str)  # clip_id
+    analyze_batch_requested = Signal(list)       # list[str] of clip IDs
+    cancel_batch_requested = Signal()
+    clip_selected = Signal(str)  # clip_id
+    delete_clip_requested = Signal(str)  # clip_id (backward compat)
+    play_clip_requested = Signal(str, bool)  # clip_id, loop
+    download_clip_media_requested = Signal(str, str)  # clip_id, media_type (backward compat)
+    set_clip_status_requested = Signal(str, str)  # clip_id, status (backward compat)
+    prune_rejected_requested = Signal()
+    export_requested = Signal(str, bool)  # clip_id, accurate (backward compat)
+    export_all_requested = Signal(bool)  # accurate
+
+    # Multi-object signals as required
+    download_clips_media_requested = Signal(list, str)  # list[str] clip_ids, "video" or "audio"
+    export_clips_requested = Signal(list, bool)         # list[str] clip_ids, accurate
+    set_clips_status_requested = Signal(list, str)      # list[str] clip_ids, status
+    delete_clips_requested = Signal(list)               # list[str] clip_ids
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._clips: list[ClipSegment] = []
+        self._current_in_ms: int = 0
+        self._current_out_ms: int = 0
+
+        layout = QVBoxLayout(self)
+
+        # Prominent section: Wyszukiwanie rokujących fragmentów (Czat)
+        group_chat_find = QGroupBox("Wyszukiwanie rokujących fragmentów (Czat)", self)
+        group_chat_find_layout = QVBoxLayout(group_chat_find)
+
+        params_row = QHBoxLayout()
+        params_row.addWidget(QLabel("Okno (s):"))
+        self.spin_window = QSpinBox()
+        self.spin_window.setRange(2, 30)
+        self.spin_window.setValue(5)
+        params_row.addWidget(self.spin_window)
+
+        params_row.addWidget(QLabel("Min. osób:"))
+        self.spin_min_users = QSpinBox()
+        self.spin_min_users.setRange(1, 50)
+        self.spin_min_users.setValue(3)
+        params_row.addWidget(self.spin_min_users)
+
+        params_row.addWidget(QLabel("Maks. wyników:"))
+        self.spin_max_peaks = QSpinBox()
+        self.spin_max_peaks.setRange(1, 100)
+        self.spin_max_peaks.setValue(20)
+        params_row.addWidget(self.spin_max_peaks)
+
+        group_chat_find_layout.addLayout(params_row)
+
+        self.btn_detect_chat = QPushButton("Szukaj rokujących fragmentów (Czat)")
+        group_chat_find_layout.addWidget(self.btn_detect_chat)
+        layout.addWidget(group_chat_find)
+
+        # Group 1: Dodawanie klipu
+        group_add = QGroupBox("Dodawanie klipu", self)
+        group_add_layout = QVBoxLayout(group_add)
+
+        title_layout = QHBoxLayout()
+        title_layout.addWidget(QLabel("Tytuł klipu:"))
+        self.title_input = QLineEdit("Nowy klip")
+        title_layout.addWidget(self.title_input)
+        group_add_layout.addLayout(title_layout)
+
+        add_clip_row = QHBoxLayout()
+        self.btn_add_clip = QPushButton("Dodaj klip")
+        add_clip_row.addWidget(self.btn_add_clip)
+        group_add_layout.addLayout(add_clip_row)
+
+        layout.addWidget(group_add)
+
+        # Table widget for clips (6 columns)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Tytuł", "Start", "Koniec", "Czas", "Status", "Podgląd / Notatki"])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_table_context_menu)
+        layout.addWidget(self.table)
+
+        # Batch progress row (hidden by default)
+        self.batch_progress_widget = QWidget(self)
+        batch_progress_layout = QHBoxLayout(self.batch_progress_widget)
+        batch_progress_layout.setContentsMargins(0, 0, 0, 0)
+        self.batch_progress = QProgressBar()
+        self.btn_cancel_batch = QPushButton("Przerwij")
+        self.btn_cancel_batch.clicked.connect(self.cancel_batch_requested.emit)
+        batch_progress_layout.addWidget(self.batch_progress)
+        batch_progress_layout.addWidget(self.btn_cancel_batch)
+        self.batch_progress_widget.setVisible(False)
+        layout.addWidget(self.batch_progress_widget)
+
+        # Group 2: Eksport klipów & AI analysis & status buttons
+        group_export = QGroupBox("Akcje i eksport", self)
+        group_export_layout = QHBoxLayout(group_export)
+
+        self.btn_delete = QPushButton("Usuń")
+        self.btn_approve = QPushButton("Zatwierdź")
+        self.btn_reject = QPushButton("Odrzuć")
+        self.btn_analyze_ai = QPushButton("Oceń zaznaczony przez AI")
+        self.btn_analyze_selected = QPushButton("Oceń zaznaczone AI")
+        self.btn_analyze_all = QPushButton("Oceń wszystkie AI")
+        self.btn_export_fast = QPushButton("Eksport szybki (copy)")
+        self.btn_export_accurate = QPushButton("Eksport dokładny")
+        self.btn_export_all = QPushButton("Eksportuj wszystkie")
+        self.btn_prune_rejected = QPushButton("Odsiej odrzucone")
+
+        group_export_layout.addWidget(self.btn_delete)
+        group_export_layout.addWidget(self.btn_approve)
+        group_export_layout.addWidget(self.btn_reject)
+        group_export_layout.addWidget(self.btn_analyze_ai)
+        group_export_layout.addWidget(self.btn_analyze_selected)
+        group_export_layout.addWidget(self.btn_analyze_all)
+        group_export_layout.addWidget(self.btn_export_fast)
+        group_export_layout.addWidget(self.btn_export_accurate)
+        group_export_layout.addWidget(self.btn_export_all)
+        group_export_layout.addWidget(self.btn_prune_rejected)
+
+        layout.addWidget(group_export)
+
+        # Connections
+        self.btn_add_clip.clicked.connect(self._on_add_clicked)
+        self.btn_detect_chat.clicked.connect(self._on_detect_chat_clicked)
+        self.btn_approve.clicked.connect(lambda: self.set_clips_status_requested.emit(self.selected_clip_ids(), "approved"))
+        self.btn_reject.clicked.connect(lambda: self.set_clips_status_requested.emit(self.selected_clip_ids(), "rejected"))
+        self.btn_delete.clicked.connect(self._on_delete_clicked)
+        self.btn_analyze_ai.clicked.connect(self._on_analyze_ai_clicked)
+        self.btn_analyze_selected.clicked.connect(lambda: self.analyze_batch_requested.emit(self.selected_clip_ids()))
+        self.btn_analyze_all.clicked.connect(lambda: self.analyze_batch_requested.emit([c.id for c in self._clips]))
+        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.btn_export_fast.clicked.connect(lambda: self._on_export_clicked(False))
+        self.btn_export_accurate.clicked.connect(lambda: self._on_export_clicked(True))
+        self.btn_export_all.clicked.connect(lambda: self.export_all_requested.emit(False))
+        self.btn_prune_rejected.clicked.connect(self.prune_rejected_requested.emit)
+
+    def update_selection(self, in_ms: int, out_ms: int) -> None:
+        self._current_in_ms = in_ms
+        self._current_out_ms = out_ms
+
+    def set_clips(self, clips: list[ClipSegment]) -> None:
+        self._clips = clips
+        self.table.setRowCount(len(clips))
+        from PySide6.QtGui import QBrush, QColor
+        for row, clip in enumerate(clips):
+            self.table.setItem(row, 0, QTableWidgetItem(clip.title))
+            self.table.setItem(row, 1, QTableWidgetItem(format_ms(clip.start_ms)))
+            self.table.setItem(row, 2, QTableWidgetItem(format_ms(clip.end_ms)))
+            self.table.setItem(row, 3, QTableWidgetItem(format_ms(clip.duration_ms)))
+            self.table.setItem(row, 4, QTableWidgetItem(clip.status))
+            self.table.setItem(row, 5, QTableWidgetItem(clip.notes))
+            self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole, clip.id)
+
+            if clip.status == "rejected":
+                for col in range(6):
+                    item = self.table.item(row, col)
+                    if item:
+                        item.setForeground(QBrush(QColor("#f38ba8")))
+            elif clip.status == "approved":
+                for col in range(6):
+                    item = self.table.item(row, col)
+                    if item:
+                        item.setForeground(QBrush(QColor("#a6e3a1")))
+
+    def selected_clip_ids(self) -> list[str]:
+        ids = []
+        for index in self.table.selectedIndexes():
+            if index.column() == 0:
+                cid = index.data(Qt.ItemDataRole.UserRole)
+                if cid and cid not in ids:
+                    ids.append(cid)
+        return ids
+
+    def _on_selection_changed(self) -> None:
+        ids = self.selected_clip_ids()
+        n = len(ids)
+        if n > 0:
+            self.clip_selected.emit(ids[0])
+
+        # Update button labels with count (N) when N > 1
+        suffix = f" ({n})" if n > 1 else ""
+        self.btn_delete.setText(f"Usuń{suffix}")
+        self.btn_approve.setText(f"Zatwierdź{suffix}")
+        self.btn_reject.setText(f"Odrzuć{suffix}")
+        self.btn_export_fast.setText(f"Eksport szybki (copy){suffix}")
+        self.btn_export_accurate.setText(f"Eksport dokładny{suffix}")
+
+    def _on_add_clicked(self) -> None:
+        title = self.title_input.text().strip() or "Nowy klip"
+        self.add_clip_requested.emit(title)
+
+    def _on_detect_chat_clicked(self) -> None:
+        self.detect_chat_clicked.emit()
+        self.detect_chat_params_requested.emit(
+            self.spin_window.value(),
+            self.spin_min_users.value(),
+            self.spin_max_peaks.value(),
+        )
+
+    def _on_delete_clicked(self) -> None:
+        ids = self.selected_clip_ids()
+        if ids:
+            self.delete_clips_requested.emit(ids)
+            for cid in ids:
+                self.delete_clip_requested.emit(cid) # backward compat
+
+    def _on_export_clicked(self, accurate: bool) -> None:
+        ids = self.selected_clip_ids()
+        if ids:
+            self.export_clips_requested.emit(ids, accurate)
+            for cid in ids:
+                self.export_requested.emit(cid, accurate) # backward compat
+
+    def _on_analyze_ai_clicked(self) -> None:
+        ids = self.selected_clip_ids()
+        if ids:
+            self.analyze_selected_ai_requested.emit(ids[0])
+
+    def _on_table_context_menu(self, pos) -> None:
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        ids = self.selected_clip_ids()
+        n = len(ids)
+        suffix = f" ({n})" if n > 1 else ""
+
+        act_play = menu.addAction(f"Odtwórz w pętli{suffix}")
+        act_dl_video = menu.addAction(f"Pobierz fragment wideo (.mp4){suffix}")
+        act_dl_audio = menu.addAction(f"Pobierz ścieżkę audio (.mp3){suffix}")
+        menu.addSeparator()
+        act_approve = menu.addAction(f"Zatwierdź{suffix}")
+        act_reject = menu.addAction(f"Odrzuć{suffix}")
+        menu.addSeparator()
+        act_export_fast = menu.addAction(f"Eksport szybki (copy){suffix}")
+        act_export_acc = menu.addAction(f"Eksport dokładny{suffix}")
+        menu.addSeparator()
+        act_delete = menu.addAction(f"Usuń{suffix}")
+
+        action = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if not action or not ids:
+            return
+
+        if action == act_play:
+            self.play_clip_requested.emit(ids[0], True)
+        elif action == act_dl_video:
+            self.download_clips_media_requested.emit(ids, "video")
+            for cid in ids:
+                self.download_clip_media_requested.emit(cid, "video")
+        elif action == act_dl_audio:
+            self.download_clips_media_requested.emit(ids, "audio")
+            for cid in ids:
+                self.download_clip_media_requested.emit(cid, "audio")
+        elif action == act_approve:
+            self.set_clips_status_requested.emit(ids, "approved")
+            for cid in ids:
+                self.set_clip_status_requested.emit(cid, "approved")
+        elif action == act_reject:
+            self.set_clips_status_requested.emit(ids, "rejected")
+            for cid in ids:
+                self.set_clip_status_requested.emit(cid, "rejected")
+        elif action == act_export_fast:
+            self.export_clips_requested.emit(ids, False)
+            for cid in ids:
+                self.export_requested.emit(cid, False)
+        elif action == act_export_acc:
+            self.export_clips_requested.emit(ids, True)
+            for cid in ids:
+                self.export_requested.emit(cid, True)
+        elif action == act_delete:
+            self.delete_clips_requested.emit(ids)
+            for cid in ids:
+                self.delete_clip_requested.emit(cid)
+
+    def set_batch_progress(
+        self, visible: bool, current: int = 0, total: int = 0, text: str = ""
+    ) -> None:
+        self.batch_progress_widget.setVisible(visible)
+        self.btn_analyze_selected.setEnabled(not visible)
+        self.btn_analyze_all.setEnabled(not visible)
+        self.btn_analyze_ai.setEnabled(not visible)
+        if visible:
+            if total > 0:
+                self.batch_progress.setRange(0, total)
+                self.batch_progress.setValue(min(total, max(0, current)))
+            else:
+                self.batch_progress.setRange(0, 0)
+            if text:
+                self.batch_progress.setFormat(text)
+        else:
+            self.batch_progress.setRange(0, 100)
+            self.batch_progress.setValue(0)

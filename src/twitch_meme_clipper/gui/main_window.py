@@ -1,0 +1,1057 @@
+import logging
+import re
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QDialog,
+    QFileDialog,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QStyle,
+    QTabWidget,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from twitch_meme_clipper.gui.ai_panel import AiPanel
+from twitch_meme_clipper.gui.ai_worker import AiBatchWorker, AiWorker
+from twitch_meme_clipper.gui.chat_panel import ChatPanel
+from twitch_meme_clipper.gui.chat_peak_worker import ChatPeakWorker
+from twitch_meme_clipper.gui.clip_download_worker import (
+    ClipDownloadBatchWorker,
+    ClipDownloadJob,
+)
+from twitch_meme_clipper.gui.clips_panel import ClipsPanel
+from twitch_meme_clipper.gui.export_worker import ExportJob, ExportWorker
+from twitch_meme_clipper.gui.playback_controls import PlaybackControlsWidget
+from twitch_meme_clipper.gui.player_widget import PlayerWidget
+from twitch_meme_clipper.gui.setup_panel import SetupPanel
+from twitch_meme_clipper.gui.task_progress_widget import TaskProgressWidget
+from twitch_meme_clipper.gui.twitch_vod_dialog import TwitchVodDialog
+from twitch_meme_clipper.media.ffprobe import probe_media
+from twitch_meme_clipper.models import (
+    ClipProject,
+    ClipSegment,
+    MediaInfo,
+    MemeAnalysis,
+    TranscriptResult,
+)
+from twitch_meme_clipper.storage.analysis_io import save_analysis_bundle
+from twitch_meme_clipper.storage.project_io import load_project, save_project
+
+logger = logging.getLogger(__name__)
+
+
+def _sanitize_filename(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name.strip()).strip("_")
+    return cleaned[:60] or "clip"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        logger.info("Initializing MainWindow")
+        self.setWindowTitle("Twitch Meme Clipper — Edytor klipów")
+        self.setMinimumSize(1180, 760)
+
+        self.current_media_path: Path | None = None
+        self.media_info: MediaInfo | None = None
+        self.clips: list[ClipSegment] = []
+        self.project_path: Path | None = None
+        self.current_project: ClipProject | None = None
+        self.in_ms: int = 0
+        self.out_ms: int = 5000
+        self._previewing_clip_path: Path | None = None
+
+        self._active_worker = None
+        self._active_cancel_fn: Callable[[], None] | None = None
+        self._active_ai_clip_id: str | None = None
+        self.ai_worker: AiWorker | None = None
+        self._ai_batch_worker: AiBatchWorker | None = None
+        self.export_worker: ExportWorker | None = None
+
+        self._init_ui()
+        self._init_shortcuts()
+
+    def _init_ui(self) -> None:
+        style = self.style()
+
+        # Menus
+        file_menu = self.menuBar().addMenu("Plik")
+
+        act_twitch_vod = QAction(
+            style.standardIcon(QStyle.StandardPixmap.SP_DriveNetIcon),
+            "Nowy projekt z Twitch VOD...",
+            self,
+        )
+        act_twitch_vod.triggered.connect(self.open_twitch_vod_dialog)
+        file_menu.addAction(act_twitch_vod)
+
+        act_redownload = QAction(
+            style.standardIcon(QStyle.StandardPixmap.SP_BrowserReload),
+            "Pobierz ponownie audio/wideo...",
+            self,
+        )
+        act_redownload.triggered.connect(self.redownload_project_media)
+        file_menu.addAction(act_redownload)
+
+        file_menu.addSeparator()
+
+        act_open_file = QAction(
+            style.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton),
+            "Otwórz plik wideo/audio",
+            self,
+        )
+        act_open_file.triggered.connect(self.open_file_dialog)
+        file_menu.addAction(act_open_file)
+
+        act_load_proj = QAction(
+            style.standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon),
+            "Wczytaj projekt",
+            self,
+        )
+        act_load_proj.triggered.connect(self.load_project_dialog)
+        file_menu.addAction(act_load_proj)
+
+        act_save_proj = QAction(
+            style.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton),
+            "Zapisz projekt",
+            self,
+        )
+        act_save_proj.triggered.connect(self.save_project_dialog)
+        file_menu.addAction(act_save_proj)
+
+        file_menu.addSeparator()
+
+        act_setup = QAction("Konfiguracja (Setup)", self)
+        act_setup.triggered.connect(self.open_setup_tab)
+        file_menu.addAction(act_setup)
+
+        act_open_logs = QAction("Otwórz plik logów", self)
+        act_open_logs.triggered.connect(self.open_logs_folder)
+        file_menu.addAction(act_open_logs)
+
+        # Toolbar
+        toolbar = QToolBar("Główny pasek", self)
+        self.addToolBar(toolbar)
+        toolbar.addAction(act_twitch_vod)
+        toolbar.addAction(act_redownload)
+        toolbar.addSeparator()
+        toolbar.addAction(act_open_file)
+        toolbar.addAction(act_load_proj)
+        toolbar.addAction(act_save_proj)
+
+        act_open_folder = QAction(
+            style.standardIcon(QStyle.StandardPixmap.SP_DirIcon),
+            "Otwórz folder eksportu",
+            self,
+        )
+        act_open_folder.triggered.connect(self.open_export_folder)
+        toolbar.addAction(act_open_folder)
+
+        # Central layout
+        central_widget = QWidget(self)
+        self.setCentralWidget(central_widget)
+        outer_layout = QVBoxLayout(central_widget)
+        outer_layout.setContentsMargins(6, 6, 6, 6)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        outer_layout.addWidget(splitter, stretch=1)
+
+        # Left side: vertical splitter (top = player + controls, bottom = synchronized chat)
+        left_splitter = QSplitter(Qt.Orientation.Vertical, self)
+
+        player_container = QWidget(self)
+        player_layout = QVBoxLayout(player_container)
+        player_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.btn_back_to_vod = QPushButton("Powrót do pełnego VOD", self)
+        self.btn_back_to_vod.setVisible(False)
+        self.btn_back_to_vod.clicked.connect(self.back_to_full_vod)
+        player_layout.addWidget(self.btn_back_to_vod)
+
+        self.player_widget = PlayerWidget(self)
+        player_layout.addWidget(self.player_widget, stretch=1)
+
+        self.controls = PlaybackControlsWidget(self)
+        player_layout.addWidget(self.controls)
+
+        self.chat_panel = ChatPanel(self)
+
+        left_splitter.addWidget(player_container)
+        left_splitter.addWidget(self.chat_panel)
+        left_splitter.setSizes([460, 260])
+
+        splitter.addWidget(left_splitter)
+
+        # Right side: QTabWidget
+        self.right_tab_widget = QTabWidget(self)
+        self.clips_panel = ClipsPanel(self)
+        self.ai_panel = AiPanel(self)
+        self.setup_panel = SetupPanel(self)
+
+        self.right_tab_widget.addTab(self.clips_panel, "Klipy")
+        self.right_tab_widget.addTab(self.ai_panel, "OpenRouter AI")
+        self.right_tab_widget.addTab(self.setup_panel, "Setup")
+        splitter.addWidget(self.right_tab_widget)
+        splitter.setSizes([720, 480])
+
+        # Global TaskProgressWidget at bottom
+        self.task_progress = TaskProgressWidget(self)
+        self.task_progress.cancel_requested.connect(self.cancel_active_task)
+        outer_layout.addWidget(self.task_progress)
+
+        # Sync initial settings
+        self.ai_panel.apply_settings(self.setup_panel.get_settings())
+        self.setup_panel.settings_saved.connect(self.on_setup_saved)
+
+        # Playback & player connections
+        self.controls.play_toggled.connect(self.player_widget.toggle_play)
+        self.controls.seek_requested.connect(self.player_widget.seek_ms)
+        self.controls.seek_relative_requested.connect(self.seek_relative)
+        self.controls.volume_changed.connect(self.player_widget.set_volume)
+        self.controls.loop_toggled.connect(self.on_main_loop_toggled)
+        self.controls.set_in_clicked.connect(self.set_in_at_current)
+        self.controls.set_out_clicked.connect(self.set_out_at_current)
+        self.controls.range_changed.connect(self.on_range_changed)
+
+        self.player_widget.position_changed.connect(self.controls.set_position_ms)
+        self.player_widget.position_changed.connect(self.chat_panel.sync_to_position_ms)
+        self.player_widget.duration_changed.connect(self.on_duration_changed)
+        self.player_widget.playback_state_changed.connect(self.controls.set_playing)
+
+        # Chat connections
+        self.chat_panel.seek_requested.connect(self.player_widget.seek_ms)
+
+        # ClipsPanel connections
+        self.clips_panel.set_in_clicked.connect(self.set_in_at_current)
+        self.clips_panel.set_out_clicked.connect(self.set_out_at_current)
+        self.clips_panel.preview_loop_toggled.connect(self.controls.set_loop_checked)
+        self.clips_panel.add_clip_requested.connect(self.add_clip)
+        self.clips_panel.detect_chat_params_requested.connect(self.detect_candidates_from_chat)
+        self.clips_panel.clip_selected.connect(self.on_clip_selected)
+        self.clips_panel.play_clip_requested.connect(self.play_clip)
+        self.clips_panel.analyze_selected_ai_requested.connect(self.analyze_clip_with_ai)
+        self.clips_panel.analyze_batch_requested.connect(self.analyze_clips_batch)
+        self.clips_panel.cancel_batch_requested.connect(self.cancel_active_task)
+        self.clips_panel.download_clips_media_requested.connect(self.download_clips_media_batch)
+        self.clips_panel.set_clips_status_requested.connect(self.set_clips_status_batch)
+        self.clips_panel.delete_clips_requested.connect(self.delete_clips_batch)
+        self.clips_panel.prune_rejected_requested.connect(self.prune_rejected_clips)
+        self.clips_panel.export_clips_requested.connect(self.export_clips_batch)
+        self.clips_panel.export_all_requested.connect(self.export_all_clips)
+
+        # AI Panel connections
+        self.ai_panel.transcribe_requested.connect(self.on_ai_transcribe_requested)
+        self.ai_panel.apply_ai_range_requested.connect(self.on_apply_ai_range)
+        self.ai_panel.save_result_requested.connect(self.on_save_ai_result)
+
+        self.statusBar().showMessage("Gotowy — wczytaj plik, projekt lub pobierz Twitch VOD.")
+
+    def _init_shortcuts(self) -> None:
+        QShortcut(QKeySequence(Qt.Key.Key_Space), self, self.player_widget.toggle_play)
+        QShortcut(QKeySequence(Qt.Key.Key_I), self, self.set_in_at_current)
+        QShortcut(QKeySequence(Qt.Key.Key_O), self, self.set_out_at_current)
+        QShortcut(
+            QKeySequence(Qt.Key.Key_L),
+            self,
+            lambda: self.controls.set_loop_checked(not self.controls.chk_loop.isChecked()),
+        )
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self.seek_relative(-1000))
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self.seek_relative(1000))
+        QShortcut(QKeySequence("Shift+Left"), self, lambda: self.seek_relative(-5000))
+        QShortcut(QKeySequence("Shift+Right"), self, lambda: self.seek_relative(5000))
+
+    # --- Utility & Navigation ---
+
+    def cancel_active_task(self) -> None:
+        if self._active_cancel_fn:
+            logger.info("User requested cancellation of active task")
+            self._active_cancel_fn()
+            self.statusBar().showMessage("Przerywanie bieżącej operacji...", 4000)
+
+    def open_logs_folder(self) -> None:
+        log_dir = Path("logs").resolve()
+        log_dir.mkdir(parents=True, exist_ok=True)
+        logger.info("Opening logs folder: %s", log_dir)
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", str(log_dir)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(log_dir)])
+        else:
+            subprocess.Popen(["xdg-open", str(log_dir)])
+
+    def open_export_folder(self) -> None:
+        if self.project_path:
+            folder = self.project_path.parent / "clips"
+        elif self.current_media_path:
+            folder = self.current_media_path.parent / "clips"
+        else:
+            folder = Path("clips")
+        folder.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", str(folder.resolve())])
+
+    def open_setup_tab(self) -> None:
+        self.right_tab_widget.setCurrentWidget(self.setup_panel)
+
+    def on_setup_saved(self, cfg: dict) -> None:
+        self.ai_panel.apply_settings(cfg)
+        self.statusBar().showMessage("Zapisano konfigurację", 4000)
+
+    # --- Media & Project Loading / Saving ---
+
+    def open_file_dialog(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Otwórz plik wideo/audio",
+            "",
+            "Media Files (*.mp4 *.mkv *.m4a *.wav *.mov *.avi);;Wszystkie pliki (*.*)",
+        )
+        if path_str:
+            self.load_media(Path(path_str))
+
+    def load_media(self, path: Path, is_clip_preview: bool = False) -> None:
+        logger.info("Loading media: %s (preview=%s)", path, is_clip_preview)
+        try:
+            info = probe_media(path)
+        except Exception as exc:
+            logger.exception("Failed to probe media %s", path)
+            QMessageBox.warning(self, "Błąd ffprobe", f"Nie udało się odczytać metadanych: {exc}")
+            return
+
+        if is_clip_preview:
+            self._previewing_clip_path = path
+            self.btn_back_to_vod.setVisible(True)
+        else:
+            self.current_media_path = path
+            self.media_info = info
+            self._previewing_clip_path = None
+            self.btn_back_to_vod.setVisible(False)
+
+        self.player_widget.set_media_mode(info.has_video, path.name)
+        self.player_widget.load_file(path)
+
+        dur = info.duration_ms or 60000
+        self.controls.set_duration_ms(dur)
+        if not is_clip_preview:
+            self.in_ms = 0
+            self.out_ms = min(5000, dur)
+            self.controls.set_range_ms(self.in_ms, self.out_ms)
+            self.clips_panel.update_selection(self.in_ms, self.out_ms)
+            self.player_widget.set_loop_range(self.in_ms, self.out_ms)
+
+        self.statusBar().showMessage(f"Załadowano: {path.name}", 5000)
+
+    def back_to_full_vod(self) -> None:
+        if self.current_media_path and self.current_media_path.exists():
+            self.load_media(self.current_media_path, is_clip_preview=False)
+
+    def open_twitch_vod_dialog(self) -> None:
+        self._run_twitch_vod_dialog("")
+
+    def redownload_project_media(self) -> None:
+        initial_url = (
+            self.current_project.vod_url
+            if self.current_project and self.current_project.vod_url
+            else ""
+        )
+        self._run_twitch_vod_dialog(initial_url)
+
+    def _run_twitch_vod_dialog(self, initial_url: str) -> None:
+        logger.info("Opening Twitch VOD dialog (initial_url=%s)", initial_url)
+        dlg = TwitchVodDialog(self, initial_vod_url=initial_url)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            res = dlg.created_project()
+            if res:
+                _proj, proj_path = res
+                self.load_project_file(proj_path)
+
+    def load_project_dialog(self) -> None:
+        start_dir = self.setup_panel.get_settings().get(
+            "default_projects_dir", str(Path.cwd() / "projects")
+        )
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Wczytaj projekt klipów",
+            start_dir,
+            "Projekt JSON (*.clipproj.json *.json);;Wszystkie pliki (*.*)",
+        )
+        if path_str:
+            self.load_project_file(Path(path_str))
+
+    def load_project_file(self, proj_path: Path) -> None:
+        try:
+            logger.info("Loading project from %s", proj_path)
+            project = load_project(proj_path)
+        except Exception as exc:
+            logger.exception("Failed to load project %s", proj_path)
+            QMessageBox.warning(self, "Błąd", f"Nie udało się wczytać projektu: {exc}")
+            return
+
+        self.project_path = proj_path
+        self.current_project = project
+        self.clips = project.clips
+        self.clips_panel.set_clips(self.clips)
+
+        media_candidate = project.source_media_path or project.video_path or project.audio_path
+        if media_candidate and Path(media_candidate).exists():
+            self.load_media(Path(media_candidate), is_clip_preview=False)
+        else:
+            self.current_media_path = None
+            self.player_widget.set_media_mode(False, f"VOD {project.vod_id or ''}")
+
+        if project.chat_path and Path(project.chat_path).exists():
+            count = self.chat_panel.load_chat_file(Path(project.chat_path))
+            self.statusBar().showMessage(
+                f"Wczytano projekt: {proj_path.name} ({len(self.clips)} klipów, {count} wiad. czatu)",
+                6000,
+            )
+        else:
+            self.chat_panel.clear()
+            self.statusBar().showMessage(
+                f"Wczytano projekt: {proj_path.name} ({len(self.clips)} klipów)", 5000
+            )
+
+    def save_project_dialog(self) -> None:
+        default_path = (
+            str(self.project_path)
+            if self.project_path
+            else str(Path.cwd() / "projects" / "project.clipproj.json")
+        )
+        path_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Zapisz projekt",
+            default_path,
+            "Projekt JSON (*.clipproj.json *.json)",
+        )
+        if path_str:
+            self.project_path = Path(path_str)
+            self._save_current_project()
+
+    def _save_current_project(self) -> None:
+        if not self.project_path:
+            return
+        if self.current_project is None:
+            self.current_project = ClipProject(
+                source_media_path=str(self.current_media_path.resolve())
+                if self.current_media_path
+                else "",
+                media_info=self.media_info,
+                clips=self.clips,
+            )
+        else:
+            self.current_project.clips = self.clips
+            self.current_project.media_info = self.media_info or self.current_project.media_info
+            if self.current_media_path:
+                self.current_project.source_media_path = str(self.current_media_path.resolve())
+        try:
+            save_project(self.current_project, self.project_path)
+            self.statusBar().showMessage(f"Zapisano projekt: {self.project_path.name}", 4000)
+        except Exception as exc:
+            logger.exception("Failed to save project %s", self.project_path)
+            QMessageBox.warning(self, "Błąd", f"Nie udało się zapisać projektu: {exc}")
+
+    def _autosave_project(self) -> None:
+        if self.project_path and self.current_project:
+            self._save_current_project()
+
+    # --- Playback & Range Controls ---
+
+    def seek_relative(self, delta_ms: int) -> None:
+        cur = self.player_widget.position_ms()
+        self.player_widget.seek_ms(max(0, cur + delta_ms))
+
+    def on_duration_changed(self, duration_ms: int) -> None:
+        if duration_ms > 0:
+            self.controls.set_duration_ms(duration_ms)
+            if self.media_info and not self._previewing_clip_path:
+                self.media_info.duration_ms = duration_ms
+
+    def on_main_loop_toggled(self, checked: bool) -> None:
+        self.player_widget.set_loop_enabled(checked)
+        if checked:
+            self.player_widget.set_loop_range(self.in_ms, self.out_ms)
+            pos = self.player_widget.position_ms()
+            if pos < self.in_ms or pos > self.out_ms:
+                self.player_widget.seek_ms(self.in_ms)
+        else:
+            self.player_widget.set_loop_range(None, None)
+
+    def on_range_changed(self, in_ms: int, out_ms: int) -> None:
+        self.in_ms = in_ms
+        self.out_ms = out_ms
+        self.clips_panel.update_selection(in_ms, out_ms)
+        self.player_widget.set_loop_range(in_ms, out_ms)
+
+    def set_in_at_current(self) -> None:
+        pos = self.player_widget.position_ms()
+        if pos < self.out_ms:
+            self.in_ms = pos
+            self.controls.set_range_ms(self.in_ms, self.out_ms)
+            self.clips_panel.update_selection(self.in_ms, self.out_ms)
+            self.player_widget.set_loop_range(self.in_ms, self.out_ms)
+
+    def set_out_at_current(self) -> None:
+        pos = self.player_widget.position_ms()
+        if pos > self.in_ms:
+            self.out_ms = pos
+            self.controls.set_range_ms(self.in_ms, self.out_ms)
+            self.clips_panel.update_selection(self.in_ms, self.out_ms)
+            self.player_widget.set_loop_range(self.in_ms, self.out_ms)
+
+    # --- Clips CRUD & Playback ---
+
+    def _find_clip(self, clip_id: str) -> ClipSegment | None:
+        return next((c for c in self.clips if c.id == clip_id), None)
+
+    def add_clip(self, title: str) -> None:
+        if self.out_ms <= self.in_ms:
+            QMessageBox.warning(self, "Błędny zakres", "Czas końca musi być większy niż początku.")
+            return
+        clip = ClipSegment(
+            title=title or "Nowy klip",
+            start_ms=self.in_ms,
+            end_ms=self.out_ms,
+            transcript=self.ai_panel.current_transcript(),
+            analysis=self.ai_panel.current_analysis(),
+        )
+        self.clips.append(clip)
+        self.clips_panel.set_clips(self.clips)
+        self._autosave_project()
+
+    def on_clip_selected(self, clip_id: str) -> None:
+        clip = self._find_clip(clip_id)
+        if not clip:
+            return
+        if self._previewing_clip_path:
+            self.back_to_full_vod()
+        self.in_ms = clip.start_ms
+        self.out_ms = clip.end_ms
+        self.controls.set_range_ms(self.in_ms, self.out_ms)
+        self.clips_panel.update_selection(self.in_ms, self.out_ms)
+        self.player_widget.set_loop_range(self.in_ms, self.out_ms)
+        self.player_widget.seek_ms(clip.start_ms)
+        if clip.transcript:
+            self.ai_panel.set_transcript(clip.transcript)
+        if clip.analysis:
+            self.ai_panel.set_analysis(clip.analysis)
+
+    def play_clip(self, clip_id: str, loop: bool) -> None:
+        clip = self._find_clip(clip_id)
+        if not clip:
+            return
+        if clip.preview_media_path and Path(clip.preview_media_path).exists():
+            self.load_media(Path(clip.preview_media_path), is_clip_preview=True)
+            self.controls.set_loop_checked(loop)
+            self.player_widget.seek_ms(0)
+            self.player_widget.play()
+            return
+        self.on_clip_selected(clip_id)
+        self.controls.set_loop_checked(loop)
+        self.player_widget.play()
+
+    def set_clips_status_batch(self, clip_ids: list[str], status: str) -> None:
+        changed = 0
+        for cid in clip_ids:
+            clip = self._find_clip(cid)
+            if clip:
+                clip.status = status  # type: ignore[assignment]
+                changed += 1
+        if changed:
+            self.clips_panel.set_clips(self.clips)
+            self._autosave_project()
+            self.statusBar().showMessage(f"Zmieniono status ({status}) dla {changed} klipów.", 4000)
+
+    def delete_clips_batch(self, clip_ids: list[str]) -> None:
+        id_set = set(clip_ids)
+        before = len(self.clips)
+        self.clips = [c for c in self.clips if c.id not in id_set]
+        removed = before - len(self.clips)
+        if removed:
+            self.clips_panel.set_clips(self.clips)
+            self._autosave_project()
+            self.statusBar().showMessage(f"Usunięto {removed} klipów.", 4000)
+
+    def prune_rejected_clips(self) -> None:
+        before = len(self.clips)
+        self.clips = [c for c in self.clips if c.status != "rejected"]
+        removed = before - len(self.clips)
+        self.clips_panel.set_clips(self.clips)
+        self._autosave_project()
+        self.statusBar().showMessage(f"Odsiano {removed} odrzuconych fragmentów.", 5000)
+
+    # --- Chat Peak Detection (Background Worker) ---
+
+    def detect_candidates_from_chat(
+        self, window_sec: int = 5, min_unique_users: int = 3, max_peaks: int = 20
+    ) -> None:
+        if (
+            not self.current_project
+            or not self.current_project.chat_path
+            or not Path(self.current_project.chat_path).exists()
+        ):
+            QMessageBox.information(
+                self,
+                "Brak czatu",
+                "Najpierw wczytaj projekt z pobranym plikiem czatu (chat.json).",
+            )
+            return
+
+        chat_path = Path(self.current_project.chat_path)
+        self.task_progress.start_task(
+            "Wyszukiwanie rokujących fragmentów (Czat)",
+            total=0,
+            cancellable=False,
+            detail=f"Skanowanie {chat_path.name}...",
+        )
+        worker = ChatPeakWorker(
+            chat_path,
+            window_sec=window_sec,
+            min_unique_users=min_unique_users,
+            max_peaks=max_peaks,
+            parent=self,
+        )
+        self._active_worker = worker
+        self._active_cancel_fn = None
+
+        def on_ready(peaks: list) -> None:
+            self.task_progress.finish_task()
+            self._active_worker = None
+            if not peaks:
+                QMessageBox.information(
+                    self, "Brak pików", "Nie wykryto wyraźnych pików reakcji na czacie."
+                )
+                return
+            max_dur = (
+                self.media_info.duration_ms
+                if self.media_info and self.media_info.duration_ms > 0
+                else 10**9
+            )
+            added_ids: list[str] = []
+            for idx, p in enumerate(peaks, start=1):
+                end_ms = min(max_dur, max(p.window_start_ms + 5000, p.window_end_ms))
+                clip = ClipSegment(
+                    title=f"Pik #{idx} (score {p.score:.1f})",
+                    start_ms=p.window_start_ms,
+                    end_ms=end_ms,
+                    punchline_ms=p.peak_ms,
+                    notes=" | ".join(p.sample_messages[:2]),
+                )
+                self.clips.append(clip)
+                added_ids.append(clip.id)
+            self.clips_panel.set_clips(self.clips)
+            self._autosave_project()
+            if added_ids:
+                self.on_clip_selected(added_ids[0])
+            self.statusBar().showMessage(f"Wykryto {len(peaks)} kandydatów z czatu.", 5000)
+
+        def on_err(msg: str) -> None:
+            self.task_progress.finish_task()
+            self._active_worker = None
+            QMessageBox.warning(self, "Błąd analizy czatu", msg)
+
+        worker.peaks_ready.connect(on_ready)
+        worker.error.connect(on_err)
+        worker.start()
+
+    # --- Per-Clip Media Download (Multi-Object) ---
+
+    def download_clips_media_batch(self, clip_ids: list[str], media_type: str) -> None:
+        if not self.current_project or not self.current_project.vod_id:
+            QMessageBox.warning(
+                self, "Brak VOD ID", "Projekt musi mieć przypisany adres Twitch VOD."
+            )
+            return
+        targets = [c for c in self.clips if c.id in set(clip_ids)]
+        if not targets:
+            return
+
+        ext = "mp4" if media_type == "video" else "m4a"
+        base_dir = self.project_path.parent if self.project_path else Path("projects")
+        previews_dir = base_dir / "previews"
+        cli_bin = self.setup_panel.get_settings().get(
+            "twitch_downloader_cli", "TwitchDownloaderCLI"
+        )
+
+        jobs = [
+            ClipDownloadJob(
+                vod_id=self.current_project.vod_id,
+                clip_id=c.id,
+                clip_title=c.title,
+                output_path=previews_dir / f"{c.id}.{ext}",
+                start_ms=c.start_ms,
+                end_ms=c.end_ms,
+            )
+            for c in targets
+        ]
+
+        worker = ClipDownloadBatchWorker(jobs, cli_bin=cli_bin, parent=self)
+        self._active_worker = worker
+        self._active_cancel_fn = worker.cancel
+        self.task_progress.start_task(
+            f"Pobieranie {media_type} ({len(jobs)} obiektów)",
+            total=100,
+            cancellable=True,
+            detail="Uruchamianie TwitchDownloaderCLI...",
+        )
+
+        last_downloaded_id: list[str] = []
+
+        def on_prog(idx: int, total: int, pct: int, detail: str) -> None:
+            self.task_progress.update_progress(idx, total, detail=detail, percent=pct)
+
+        def on_done_clip(cid: str, out_str: str) -> None:
+            clip = self._find_clip(cid)
+            if clip:
+                clip.preview_media_path = out_str
+                last_downloaded_id.append(cid)
+
+        def on_err_clip(cid: str, msg: str) -> None:
+            self.statusBar().showMessage(f"Błąd pobierania {cid}: {msg}", 6000)
+
+        def on_finished(ok: int, fail: int) -> None:
+            self.task_progress.finish_task()
+            self._active_worker = None
+            self._active_cancel_fn = None
+            self.clips_panel.set_clips(self.clips)
+            self._autosave_project()
+            self.statusBar().showMessage(
+                f"Pobieranie zakończone: {ok} OK, {fail} błędów.", 6000
+            )
+            if len(jobs) == 1 and last_downloaded_id:
+                self.play_clip(last_downloaded_id[0], False)
+
+        worker.progress.connect(on_prog)
+        worker.clip_downloaded.connect(on_done_clip)
+        worker.clip_error.connect(on_err_clip)
+        worker.finished_batch.connect(on_finished)
+        worker.start()
+
+    # --- OpenRouter AI (Single & Multi-Object Batch) ---
+
+    def _apply_ai_result_to_clip(
+        self, clip: ClipSegment, transcript: TranscriptResult | None, analysis: MemeAnalysis
+    ) -> None:
+        if transcript:
+            clip.transcript = transcript
+        clip.analysis = analysis
+        if analysis.title:
+            clip.title = analysis.title
+        if (
+            analysis.start_ms is not None
+            and analysis.end_ms is not None
+            and 0 <= analysis.start_ms < analysis.end_ms
+        ):
+            clip.start_ms = analysis.start_ms
+            clip.end_ms = analysis.end_ms
+        if analysis.punchline_ms is not None:
+            clip.punchline_ms = analysis.punchline_ms
+
+        if analysis.is_false_alarm or analysis.verdict == "reject":
+            clip.status = "rejected"
+        elif analysis.verdict == "accept":
+            clip.status = "approved"
+        else:
+            clip.status = "draft"
+
+        flags = f" [{', '.join(analysis.risk_flags)}]" if analysis.risk_flags else ""
+        clip.notes = f"AI {analysis.score}/100 ({analysis.verdict}){flags}: {analysis.explanation}"
+
+    def analyze_clip_with_ai(self, clip_id: str) -> None:
+        self.on_clip_selected(clip_id)
+        self._active_ai_clip_id = clip_id
+        self.right_tab_widget.setCurrentWidget(self.ai_panel)
+        self.on_ai_transcribe_requested(True)
+
+    def on_ai_transcribe_requested(self, run_analysis: bool) -> None:
+        if not self.current_media_path or not self.current_media_path.exists():
+            QMessageBox.warning(self, "Brak pliku", "Najpierw wczytaj plik wideo/audio lub projekt.")
+            return
+        if self.out_ms <= self.in_ms:
+            QMessageBox.warning(self, "Błędny zakres", "Wybierz poprawny zakres In < Out.")
+            return
+
+        cfg = self.ai_panel.get_settings()
+        chat_path = (
+            Path(self.current_project.chat_path)
+            if self.current_project and self.current_project.chat_path
+            else None
+        )
+        total_steps = 3 if run_analysis else 2
+
+        self.ai_panel.set_busy(True)
+        self.ai_panel.set_progress(True, 1, total_steps, "Uruchamianie rozpoznawania audio...")
+        self.task_progress.start_task(
+            "Analiza AI (1 obiekt)",
+            total=total_steps,
+            cancellable=False,
+            detail="Uruchamianie...",
+        )
+
+        self.ai_worker = AiWorker(
+            input_path=self.current_media_path,
+            start_ms=self.in_ms,
+            end_ms=self.out_ms,
+            api_key=cfg["api_key"],
+            stt_model=cfg["stt_model"],
+            llm_model=cfg["llm_model"],
+            language=cfg["language"],
+            provider_order=cfg["provider_order"],
+            run_analysis=run_analysis,
+            chat_path=chat_path,
+            clip_id=self._active_ai_clip_id,
+            parent=self,
+        )
+        self._active_worker = self.ai_worker
+        self._active_cancel_fn = None
+
+        def on_step(step: int, total: int, msg: str) -> None:
+            self.ai_panel.set_progress(True, step, total, msg)
+            self.task_progress.update_progress(step, total, detail=msg)
+            self.statusBar().showMessage(msg)
+
+        def on_transcribed(transcript: TranscriptResult) -> None:
+            self.ai_panel.set_transcript(transcript)
+
+        def on_analyzed(analysis: MemeAnalysis) -> None:
+            self.ai_panel.set_analysis(analysis)
+            if self._active_ai_clip_id:
+                clip = self._find_clip(self._active_ai_clip_id)
+                if clip:
+                    self._apply_ai_result_to_clip(
+                        clip, self.ai_panel.current_transcript(), analysis
+                    )
+                    self.clips_panel.set_clips(self.clips)
+                    self._autosave_project()
+
+        def on_done() -> None:
+            self.ai_panel.set_busy(False)
+            self.ai_panel.set_progress(False, message="Zakończono — transkrypcja i analiza gotowe.")
+            self.task_progress.finish_task()
+            self._active_worker = None
+            self._active_ai_clip_id = None
+
+        def on_err(err: str) -> None:
+            self.ai_panel.set_busy(False)
+            self.ai_panel.set_progress(False, message=f"Błąd: {err}")
+            self.task_progress.finish_task()
+            self._active_worker = None
+            self._active_ai_clip_id = None
+            QMessageBox.warning(self, "Błąd OpenRouter AI", err)
+
+        self.ai_worker.progress_step.connect(on_step)
+        self.ai_worker.transcribed.connect(on_transcribed)
+        self.ai_worker.analyzed.connect(on_analyzed)
+        self.ai_worker.finished_ok.connect(on_done)
+        self.ai_worker.error.connect(on_err)
+        self.ai_worker.start()
+
+    def analyze_clips_batch(self, clip_ids: list[str]) -> None:
+        if not self.current_media_path or not self.current_media_path.exists():
+            QMessageBox.warning(self, "Brak pliku", "Najpierw wczytaj plik wideo/audio lub projekt.")
+            return
+        targets = [c for c in self.clips if c.id in set(clip_ids)]
+        if not targets:
+            QMessageBox.information(self, "Brak zaznaczenia", "Zaznacz przynajmniej jeden fragment.")
+            return
+
+        cfg = self.ai_panel.get_settings()
+        chat_path = (
+            Path(self.current_project.chat_path)
+            if self.current_project and self.current_project.chat_path
+            else None
+        )
+
+        worker = AiBatchWorker(
+            clips=targets,
+            input_path=self.current_media_path,
+            api_key=cfg["api_key"],
+            stt_model=cfg["stt_model"],
+            llm_model=cfg["llm_model"],
+            language=cfg["language"],
+            provider_order=cfg["provider_order"],
+            chat_path=chat_path,
+            parent=self,
+        )
+        self._ai_batch_worker = worker
+        self._active_worker = worker
+        self._active_cancel_fn = worker.cancel
+
+        self.task_progress.start_task(
+            f"Analiza AI ({len(targets)} obiektów)",
+            total=len(targets),
+            cancellable=True,
+            detail="Start analizy wsadowej...",
+        )
+        self.clips_panel.set_batch_progress(True, 0, len(targets), "Start...")
+
+        def on_prog(cur: int, total: int, detail: str) -> None:
+            self.task_progress.update_progress(cur, total, detail=detail)
+            self.clips_panel.set_batch_progress(True, cur, total, f"{cur}/{total}: {detail}")
+            self.statusBar().showMessage(f"Analiza AI {cur}/{total}: {detail}")
+
+        def on_clip_analyzed(cid: str, transcript: TranscriptResult, analysis: MemeAnalysis) -> None:
+            clip = self._find_clip(cid)
+            if clip:
+                self._apply_ai_result_to_clip(clip, transcript, analysis)
+                self.clips_panel.set_clips(self.clips)
+                self.ai_panel.set_transcript(transcript)
+                self.ai_panel.set_analysis(analysis)
+                self._autosave_project()
+
+        def on_clip_err(cid: str, msg: str) -> None:
+            self.statusBar().showMessage(f"Błąd AI dla {cid}: {msg}", 6000)
+
+        def on_finished(ok: int, fail: int) -> None:
+            self.task_progress.finish_task()
+            self.clips_panel.set_batch_progress(False)
+            self._ai_batch_worker = None
+            self._active_worker = None
+            self._active_cancel_fn = None
+            self.statusBar().showMessage(
+                f"Analiza wsadowa zakończona: {ok} OK, {fail} błędów.", 7000
+            )
+
+        worker.progress.connect(on_prog)
+        worker.clip_analyzed.connect(on_clip_analyzed)
+        worker.clip_error.connect(on_clip_err)
+        worker.finished_batch.connect(on_finished)
+        worker.start()
+
+    def on_apply_ai_range(self, start_ms: int, end_ms: int, title: str) -> None:
+        max_dur = (
+            self.media_info.duration_ms
+            if self.media_info and self.media_info.duration_ms > 0
+            else end_ms
+        )
+        clamped_in = max(0, min(start_ms, max_dur))
+        clamped_out = max(clamped_in + 1000, min(end_ms, max_dur))
+        self.in_ms = clamped_in
+        self.out_ms = clamped_out
+        self.controls.set_range_ms(self.in_ms, self.out_ms)
+        self.clips_panel.update_selection(self.in_ms, self.out_ms)
+        self.clips_panel.title_input.setText(title)
+        self.player_widget.set_loop_range(self.in_ms, self.out_ms)
+        self.player_widget.seek_ms(self.in_ms)
+
+    def on_save_ai_result(self) -> None:
+        path_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Zapisz wynik AI",
+            "analiza_ai.json",
+            "JSON (*.json);;Tekst (*.txt)",
+        )
+        if not path_str:
+            return
+        try:
+            out_path = save_analysis_bundle(
+                Path(path_str),
+                source_path=str(self.current_media_path or ""),
+                start_ms=self.in_ms,
+                end_ms=self.out_ms,
+                transcript=self.ai_panel.current_transcript(),
+                analysis=self.ai_panel.current_analysis(),
+            )
+            self.statusBar().showMessage(f"Zapisano wynik AI: {out_path.name}", 5000)
+        except Exception as exc:
+            logger.exception("Failed to save AI result bundle")
+            QMessageBox.warning(self, "Błąd", f"Nie udało się zapisać pliku: {exc}")
+
+    # --- Clip Export (Multi-Object) ---
+
+    def export_all_clips(self, accurate: bool) -> None:
+        self.export_clips_batch([c.id for c in self.clips], accurate)
+
+    def export_clips_batch(self, clip_ids: list[str], accurate: bool) -> None:
+        targets = [c for c in self.clips if c.id in set(clip_ids)]
+        if not targets:
+            QMessageBox.information(self, "Brak klipów", "Zaznacz przynajmniej jeden klip.")
+            return
+        if not self.current_media_path and not any(c.preview_media_path for c in targets):
+            QMessageBox.warning(self, "Brak pliku", "Brak pliku źródłowego do eksportu.")
+            return
+
+        base_dir = (
+            self.project_path.parent
+            if self.project_path
+            else (self.current_media_path.parent if self.current_media_path else Path.cwd())
+        )
+        clips_dir = base_dir / "clips"
+        clips_dir.mkdir(parents=True, exist_ok=True)
+
+        jobs: list[ExportJob] = []
+        for clip in targets:
+            use_preview = (
+                clip.preview_media_path
+                and Path(clip.preview_media_path).exists()
+                and (not self.media_info or not self.media_info.has_video)
+            )
+            if use_preview:
+                src_path = Path(clip.preview_media_path)  # type: ignore[arg-type]
+                export_clip = clip.model_copy(update={"start_ms": 0, "end_ms": clip.duration_ms})
+            else:
+                if not self.current_media_path:
+                    continue
+                src_path = self.current_media_path
+                export_clip = clip
+
+            out_name = f"{_sanitize_filename(clip.title)}_{clip.id}.mp4"
+            jobs.append(
+                ExportJob(
+                    clip=export_clip,
+                    input_path=src_path,
+                    output_path=clips_dir / out_name,
+                    accurate=accurate,
+                )
+            )
+
+        if not jobs:
+            return
+
+        worker = ExportWorker(jobs, parent=self)
+        self.export_worker = worker
+        self._active_worker = worker
+        self._active_cancel_fn = worker.cancel
+
+        self.task_progress.start_task(
+            f"Eksport klipów ({len(jobs)} obiektów)",
+            total=len(jobs),
+            cancellable=True,
+            detail="Start eksportu FFmpeg...",
+        )
+
+        def on_prog(cur: int, total: int, title: str) -> None:
+            self.task_progress.update_progress(cur, total, detail=f"{cur}/{total}: {title}")
+
+        def on_exported(cid: str, out_str: str) -> None:
+            clip = self._find_clip(cid)
+            if clip:
+                clip.status = "exported"
+                clip.export_path = out_str
+                self.clips_panel.set_clips(self.clips)
+                self._autosave_project()
+
+        def on_err(msg: str) -> None:
+            self.statusBar().showMessage(msg, 6000)
+
+        def on_all_done() -> None:
+            self.task_progress.finish_task()
+            self.export_worker = None
+            self._active_worker = None
+            self._active_cancel_fn = None
+            self.statusBar().showMessage("Eksport klipów zakończony.", 5000)
+
+        worker.progress.connect(on_prog)
+        worker.clip_exported.connect(on_exported)
+        worker.error.connect(on_err)
+        worker.finished_all.connect(on_all_done)
+        worker.start()

@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "twitch-meme-clipper": {
+      "type": "stdio",
+      "command": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "args": ["-m", "twitch_meme_clipper.mcp.server"]
+    }
+  }
+}

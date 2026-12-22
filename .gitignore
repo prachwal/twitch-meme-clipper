@@ -1,0 +1,41 @@
+# Python & virtual environments
+.venv/
+.venv_local/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# App runtime data, logs, tools & projects
+logs/
+projects/
+tools/
+.cache/
+clips/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Media, chat & generated project files
+*.mp4
+*.mkv
+*.m4a
+*.mp3
+*.wav
+*_chat.json
+*.clipproj.json
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/tasks.json
+!.vscode/mcp.json
