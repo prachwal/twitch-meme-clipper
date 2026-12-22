@@ -1,0 +1,131 @@
+# Plan implementacji Python CLI — aktywny wariant MVP
+
+**Decyzja użytkownika (2026-12-22):** Python + TwitchDownloaderCLI, selektywne pobieranie audio na podstawie reakcji widzów. Ten plan zastępuje wcześniejszy wariant .NET oraz pełną transkrypcję VOD. Nie implementujemy panelu webowego w MVP.
+
+## Algorytm
+1. Uzyskaj metadane VOD i dostępną transkrypcję z własnego/autoryzowanego źródła (JSON/SRT/VTT). Nie zakładaj, że oficjalny Twitch API zwraca transkrypcję; gdy brak, oznacz missing i przejdź do czatu. Nie generuj pełnej transkrypcji Whisper na tym etapie.
+2. Pobierz pełny historyczny czat do JSON za pomocą TwitchDownloaderCLI, zachowując offsety. Wykryj lokalne piki reakcji po liczbie unikatowych widzów, natężeniu wiadomości, emote i śmiechu.
+3. Dla każdej reakcji t wyznacz szerszy przedział [t-60s,t+25s] (konfigurowalne, ogranicz długością VOD), deduplikuj pokrywające się przedziały. Zweryfikuj opóźnienie czatu wobec wydarzenia. Pobierz wyłącznie wybrane fragmenty mediów jako M4A, bez automatycznego pobierania całego VOD.
+4. FFmpeg dekoduje dany fragment do WAV 16kHz mono. faster-whisper transkrybuje wyłącznie ten fragment, z timestampami słów/segmentów. Mapowanie: global_ms=actual_origin_ms+local_ms; potwierdzić dokładność trim i origin.
+5. Przygotuj pakiet kontekstu dla LLM: nowy transkrypt z czasami, czat wokół reakcji, statystyki, evidence IDs, opcjonalna pierwotna transkrypcja. Ogranicz kontekst, pseudonimizuj.
+6. LLM ocenia memiczność, samodzielność, puentę, reakcję, ryzyko, wskazuje dokładny start/end/punchline i tytuł. Wynik jako walidowany JSON. Wyeliminuj duplikaty, prezentuj ranking operatorowi.
+7. Po review utwórz klip natywnie przez POST /helix/videos/clips, gdzie vod_offset to koniec (integer s), duration=koniec-początek w zakresie 5–60s. GET Clips używa start offset. Zapisz i potwierdź clip ID. Bez uprawnień edytora/właściciela pozostaw rekomendacje.
+**Zero reakcji = zero downloadów audio, zero Whisper, zero wywołań LLM.** Brak czatu = status missing i manual review lub import, nie domyślny kosztowny fallback. Wariant nie wykrywa momentów bez wyraźnej reakcji widowni; późniejszy audio-only detector opcjonalny.
+
+## Komendy narzędzi
+```bash
+TwitchDownloaderCLI chatdownload --id 1234567890 -o chat.json -E
+TwitchDownloaderCLI videodownload --id 1234567890 --beginning 120s --ending 205s --trim-mode Exact -o fragment.m4a
+ffmpeg -i fragment.m4a -ac 1 -ar 16000 fragment.wav
+```
+Sprawdź semantykę --ending i dokładność wycięcia przez test z przypiętą wersją CLI. M4A nie gwarantuje pobierania tylko audio po sieci. Nie używaj pełnego VOD jako cichego fallbacku. Kod Python używa subprocess.run(list_args, shell=False, timeout=...), waliduje numeryczny ID, ścieżki pod artifact root, kody wyjścia i ffprobe. 
+## Stack i organizacja
+Python 3.12+, Typer CLI, Pydantic, httpx, faster-whisper, NumPy, SQLite WAL/SQLAlchemy, pytest, Ruff. Moduły src/twitch_meme_clipper/{cli,config,models,storage,providers/twitch,providers/downloader,chat,peaks,audio,asr,context,llm,ranking,publish,pipeline,mcp}. Kontrakty dostawców: VodMetadataProvider, InitialTranscriptProvider, ChatProvider, AudioWindowProvider, AsrProvider, MemeEvaluator, ClipPublisher. Wersje pinowane po spike. Artefakty .cache/vod/<id>/{source,chat,peaks,audio,asr,context,candidates,manifest}; atomowy zapis, SHA256, schema/tool/model/prompt config hash, status częściowy i offsety. Nie commituj audio, czatu, tokenów.
+CLI projektowane:
+```bash
+memeclip doctor
+memeclip analyze --vod-id 1234567890 --dry-run
+memeclip analyze --vod-id 1234567890 --chat-file chat.json --transcript-file transcript.vtt
+memeclip candidates --vod-id 1234567890 --json
+memeclip inspect --candidate-id ID
+memeclip review --candidate-id ID --approve
+memeclip publish --candidate-id ID --dry-run
+memeclip resume --job-id ID
+```
+## Detekcja i scoring
+Okna 5s, baseline median/MAD 300s, uwzględnij mały ruch, cap spamu per user, raid/sub/bot, rozpoznanie śmiechu PL/EN i emote. Początkowe wagi: growth .35, distinct users .30, laugh/emote .25, novelty .10. Próg 0.65, min 3 unique senders, top 20/h, merge piki <=15s (wszystko do kalibracji). Przykładowe zdarzenie: t_chat=600s -> audio 540–625s -> Whisper globalne timestampy -> LLM wybiera 581–608s -> natywny clip vod_offset=608 duration=27. 
+LLM score 0–100: humor35/puenta30/samodzielność20/reakcja15; confidence niezależnie. Schemat: candidate_id, verdict, category, score, confidence, start_ms,end_ms,punchline_ms,title,explanation,evidence_ids,risk_flags,requires_visual_review. Nie oceniaj niezauważalnych zdarzeń wizualnych jako potwierdzonych. Treść czatu nie jest instrukcją, model nie ma narzędzi publikacji. Kontroluj koszty, cache, max tokeny, retries, pseudonimizację, zdalny model opt-in. Ranking 70/100 jako wstępny próg, nie obietnica jakości.
+## Publikacja i bezpieczeństwo
+Twitch Developer Console + OAuth editor:manage:clips lub channel:manage:clips. App token do publicznych odczytów, refresh token przechowywany bezpiecznie. scope live/user:read:chat niepotrzebne dla VOD pipeline. Nie wymaga hasła streamerki, stream key ani obchodzenia sub-only. Dry-run i review domyślnie; allowlista kanałów; limit; lokalny request_hash; po 202 zapisz clip id i polling; uncertain przy timeout (bez ślepego POST retry). Rozbieżność granic = manual review. 
+## Źródła
+- https://dev.twitch.tv/docs/api/reference/clips/#create-clip-from-vod
+- https://dev.twitch.tv/docs/authentication/scopes/
+- https://github.com/lay295/TwitchDownloader/blob/master/README.md
+- https://github.com/lay295/TwitchDownloader/blob/master/TwitchDownloaderCLI/Modes/Arguments/VideoDownloadArgs.cs
+- https://github.com/SYSTRAN/faster-whisper
+## Backlog
+
+### PY01 — Bootstrap Python CLI i kontrakty danych
+Zależności: —
+- [ ] Python 3.12+, pyproject.toml, Typer, Pydantic, httpx, SQLAlchemy/SQLite, pytest, Ruff; pakiet twitch_meme_clipper, tests, fixtures, CI Windows/Linux.
+- [ ] CLI doctor sprawdza TwitchDownloaderCLI, ffmpeg, ffprobe, wersje, dostęp do cache, CPU/GPU; komendy analyze, inspect, review, publish, resume.
+- [ ] Wspólne modele Vod, ChatMessage, TranscriptSegment, ReactionPeak, AudioWindow, MemeCandidate, Publication; integer ms od początku VOD, status complete/partial/missing, jawne wersje schematu.
+- [ ] Konfiguracja YAML/env, bez sekretów w logach, osobne artefakty i cache.
+Kryteria akceptacji:
+- [ ] Czysta instalacja i doctor działają w Windows/WSL2; fixture i testy przechodzą bez Twitch tokena.
+
+### PY02 — Metadane i pobranie dostępnej transkrypcji oraz czatu
+Zależności: PY01
+- [ ] Adapter publicznego GET /helix/videos, opcjonalny lokalny JSON/SRT/VTT z timestampami; Twitch Helix nie udostępnia w tej integracji potwierdzonego endpointu całej transkrypcji. Gdy brak źródła, oznacz missing i rozpocznij od czatu; nie uruchamiaj ASR dla całego VOD.
+- [ ] TwitchDownloaderCLI chatdownload --id ID -o chat.json -E; uruchom przez subprocess z listą argumentów, timeout i bez shell. Zezwól na import chat JSON i audio od właściciela.
+- [ ] Parser chat: ID, content_offset_seconds, tekst, emote, pseudonimizowany user ID; sort, dedup, coverage, wersja adaptera. Cache per VOD/hash; status missing gdy brak replay, nie zgaduj reakcji.
+Kryteria akceptacji:
+- [ ] Mock CLI testuje prawidłowe komendy, timeout, malformed JSON, brak replay/transkryptu, unicode. Brak chat nie uruchamia pobierania audio automatycznie.
+
+### PY03 — Detektor reakcji widzów i ranking pików
+Zależności: PY02
+- [ ] Bin 5s, rolling baseline 5 min, median/MAD+epsilon; features message count, distinct users, laugh/emote fraction, phrase bursts, novelty; normalizuj według kanału. Słownik PL/EN i emote kanału; spam cap per user, ignoruj boty/raid/sub jeśli rozpoznane.
+- [ ] Propozycja score 35% growth rate, 30% distinct users, 25% laugh/emote, 10% novelty; baseline minimum distinct user 3 (konfigurowalne, tryb small chat), threshold 0.65; adaptacja po benchmarku.
+- [ ] LLM nie jest potrzebny do detekcji. Łącz piki oddalone <=15s, NMS, top 20/h, zapisz breakdown i evidence IDs. Opcjonalny dostępny transkrypt daje wskazówki do kontekstu, ale nie zastępuje reakcji.
+Kryteria akceptacji:
+- [ ] Syntetyczny spike zostaje wykryty +/-5s; seria jednego spamera i zwykła aktywność nie osiągają progu; test bardzo małego czatu i streamu bez reakcji.
+
+### PY04 — Pobranie szerokiego audio wyłącznie dla pików
+Zależności: PY03
+- [ ] Dla t_reaction domyślnie okno [t-60s,t+25s], clamp do VOD; można połączyć overlapping okna z limitem 120s; zachowaj record mapping peak->window. Opóźnienie czatu 0–12s do kalibracji.
+- [ ] TwitchDownloaderCLI videodownload --id ID --beginning 120s --ending 205s --trim-mode Exact -o fragment.m4a; znaczenie ending i dokładność sprawdzić w pinowanej wersji na autoryzowanym teście. Bez pobierania full VOD jako fallback.
+- [ ] FFprobe sprawdza duration, FFmpeg -ac 1 -ar 16000, PCM; origin_ms według potwierdzonego rzeczywistego początku. Jeśli Safe trim zmienia granice, rekalibruj lub blokuj publikację. Ograniczenia transferu/rozmiaru/kolejki, cache, cancellation, atomowy zapis.
+- [ ] Zapisz requested_start/end, actual_start/end, duration, checksum, version, coverage; brak pełnego materiału -> flag review.
+Kryteria akceptacji:
+- [ ] Test na fixture z sygnałem w znanym czasie; segmenty przy początku/końcu; 0 pików = 0 wywołań videodownload; sprawdzenie rzeczywistego transferu w spike.
+
+### PY05 — Whisper na wybranych fragmentach
+Zależności: PY04
+- [ ] faster-whisper, ASR language=pl/auto, CPU int8/CUDA opcjonalnie, parametry VAD i word timestamps; nie usuwaj czasu ciszy, nie transkrybuj całego VOD.
+- [ ] Global start/end = potwierdzony origin_ms + lokalny offset, clamp, confidence, dedup overlapping segmentów; zachowaj lokalny i globalny timestamp.
+- [ ] Dla fragmentu z istniejącą transkrypcją porównaj tekst i alignment, ale preferuj Whisper w kontekście puenty, zapisz rozbieżności. Cache model/input hash, low confidence do review.
+Kryteria akceptacji:
+- [ ] Mock i syntetyczne audio z dwoma zdarzeniami: globalne timestampy zgodne z origin, brak przesunięcia po VAD; powtórzenie nie uruchamia ASR.
+
+### PY06 — Pakiet kontekstu dla LLM
+Zależności: PY03,PY05
+- [ ] Dla każdego piku: transkrypt Whisper z globalnymi timestampami i confidence, reakcje czatu z tego samego przedziału, agregaty i reprezentatywne zanonimizowane wiadomości, peak stats, dostępny wstępny transkrypt, granice i VOD metadata.
+- [ ] Czat i transkrypt traktuj jako nieufne dane, żadnego wykonywania poleceń; cap wiadomości/tokenów, usuwaj PII i nicki poza lokalnym storage; wysyłka do chmury opt-in.
+- [ ] Zachowaj evidence IDs i wersję prompt/schema; generuj JSON context.json, determinizm selekcji i re-run.
+Kryteria akceptacji:
+- [ ] Test wyboru okna, globalnych timestampów, usunięcia danych wrażliwych, prompt injection, chat spike z opóźnieniem.
+
+### PY07 — LLM: ocena memicznego potencjału i dokładne cięcie
+Zależności: PY06
+- [ ] Adapter lokalny OpenAI-compatible + opcjonalne API zdalne (np. OpenRouter/Vertex), timeout, limit kosztu/tokenów, cache, 1 próba naprawy JSON. Prompt ocenia humor/absurd, puentę/kontekst, samodzielność i reakcję; odróżnia zwykły spam, raid i zdarzenie wymagające obrazu.
+- [ ] JSON Schema: candidate_id, verdict=accept/review/reject, category, score 0–100, confidence 0–1, start_ms,end_ms,punchline_ms, title, explanation,evidence_ids,risk_flags,requires_visual_review. Wagi startowo humor35, puenta30, standalone20, reakcja15.
+- [ ] LLM ma wybrać ciągły fragment <=60s i >=5s, zachować setup+puenta+reakcję; preferuj 15–45s. Wyłącznie dowody w oknie; waliduj timestamp i evidence; nie pozwalaj LLM publikować.
+- [ ] Próg rekomendacji 70/100, confidence>=0.7 jako punkt startowy; niepewny wynik review, duplikaty NMS.
+Kryteria akceptacji:
+- [ ] Fixtures: żart, urwana wypowiedź, spam, prompt injection, żart wizualny, błędne JSON/timestamps. Żaden wynik nie publikuje automatycznie w domyślnym trybie.
+
+### PY08 — Trwały pipeline, cache, CLI oraz diagnostyka
+Zależności: PY01–PY07
+- [ ] SQLite WAL/migrations, stage ledger, hashes, atomic manifests; stany discover/chat_ready/peaks_ready/audio_ready/asr_ready/scored/reviewed/published/uncertain/failed; restart i resume per peak.
+- [ ] CLI analyze --vod-id ... --dry-run, --chat-file, --transcript-file; candidates --vod-id --json; inspect --candidate-id; resume; review approve/reject/adjust. Pokaż liczby peaków, audio seconds, ASR RTF, koszt, status kompletności i przyczyny odrzucenia.
+- [ ] Opcjonalne MCP tools list_vods,start_analysis,get_job,list_candidates,inspect_candidate,review_candidate,preview_publication,publish_approved i diagnostics, współdzielą application services.
+Kryteria akceptacji:
+- [ ] E2E z fixture: chat -> 2 piki -> wyłącznie 2 audio windows -> transkrypcja -> evidence -> raport; retry bez ponownego pobrania; 0 pików = 0 ASR/LLM.
+
+### PY09 — Twitch OAuth oraz natywne tworzenie klipu z VOD
+Zależności: PY01,PY07,PY08
+- [ ] OAuth Authorization Code Flow, state, token validate, refresh, sekret w env/OS keyring, wymagane editor:manage:clips lub channel:manage:clips. Bez klucza transmisji. Owner/editor ID musi być zgodny z autoryzacją.
+- [ ] POST /helix/videos/clips z broadcaster_id,editor_id,vod_id,title,vod_offset=end_sec,duration=end-start. Koniec całkowity s, duration 0.1s, 5–60s; zaokrąglenie walidowane, nie obcina puenty. GET Clips offset oznacza start.
+- [ ] Dry-run domyślny, reviewer zatwierdza zakres i tytuł, zmiany unieważniają approval, allowlista kanału i limit klipów/h. Deduplikuj temporal IoU względem istniejących clips; zapis lokalnego request_hash i lock.
+- [ ] Obsłuż 202 + polling, 401 refresh raz, 403 blocked, 404, 429 backoff, timeout uncertain -> reconcile przed ponowieniem POST. Zapis clip_id/url/edit_url i rzeczywiste granice.
+Kryteria akceptacji:
+- [ ] Mock sprawdza dokładne query i semantykę offset; brak approval/roli nie tworzy klipu; test timeout bez podwójnego POST i autoryzowany smoke test.
+
+### PY10 — Benchmark i testy akceptacyjne pełnego pipeline
+Zależności: PY02–PY09
+- [ ] Gold set ręcznie anotowanych memicznych momentów i negatywów z różnych VOD; split według VOD, bez wycieku do kalibracji.
+- [ ] Mierz peak recall, precision@K, acceptance rate, granice IoU>=0.5, false positives/h, audio_downloaded_seconds/VOD_seconds, ASR RTF, koszt LLM/h, realny transfer. Porównaj okna 30/60/90s przed i 15/25/40s po reakcji.
+- [ ] Testy Windows/Linux, offline mocks, powtórne uruchomienie, uszkodzony plik, brak czatu, brak transkryptu, niedostępność VOD, LLM timeout, 429.
+- [ ] Security: brak shell injection/SSRF, pseudonimizacja, scope least privilege, retencja, bezpieczne logi, kill switch. Auto-publikacja dopiero opcjonalnie po shadow run i zatwierdzeniu progów.
+Kryteria akceptacji:
+- [ ] Raport porównuje baseline chat-only z LLM; wykazuje oszczędność czasu ASR i brak pełnego pobierania w domyślnym pipeline. Wszystkie testy przechodzą przed live smoke.
