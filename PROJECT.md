@@ -1,3 +1,6 @@
+> **ARCHIWUM — pierwotna architektura, nie jest aktywnym planem implementacji.**
+> Obowiązuje [PYTHON_IMPLEMENTATION.md](PYTHON_IMPLEMENTATION.md), Python CLI, reakcje czatu przed selektywnym pobieraniem audio i Whisper. Poprzedni wariant .NET/pełne audio zachowano wyłącznie jako materiał referencyjny. Realizuj tylko aktywne issues PY01–PY10.
+
 # Twitch Meme Clipper — specyfikacja techniczna i plan implementacji
 
 Status: projekt do implementacji; 2026-12-22. Repozytorium prywatne. Nie uruchomiono publikacji.
