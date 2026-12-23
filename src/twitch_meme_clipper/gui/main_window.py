@@ -30,6 +30,7 @@ from twitch_meme_clipper.gui.clip_download_worker import (
     ClipDownloadJob,
 )
 from twitch_meme_clipper.gui.clips_panel import ClipsPanel
+from twitch_meme_clipper.gui.error_handler import CentralErrorHandler
 from twitch_meme_clipper.gui.export_worker import ExportJob, ExportWorker
 from twitch_meme_clipper.gui.playback_controls import PlaybackControlsWidget
 from twitch_meme_clipper.gui.player_widget import PlayerWidget
@@ -61,6 +62,11 @@ class MainWindow(QMainWindow):
         logger.info("Initializing MainWindow")
         self.setWindowTitle("Twitch Meme Clipper — Edytor klipów")
         self.setMinimumSize(1180, 760)
+
+        self.error_handler = CentralErrorHandler(self)
+        self.error_handler.error_reported.connect(
+            lambda t, m: self.statusBar().showMessage(f"{t}: {m.splitlines()[0]}", 8000)
+        )
 
         self.current_media_path: Path | None = None
         self.media_info: MediaInfo | None = None
@@ -325,7 +331,7 @@ class MainWindow(QMainWindow):
             info = probe_media(path)
         except Exception as exc:
             logger.exception("Failed to probe media %s", path)
-            QMessageBox.warning(self, "Błąd ffprobe", f"Nie udało się odczytać metadanych: {exc}")
+            self.error_handler.report("Błąd ffprobe", exc)
             return
 
         if is_clip_preview:
@@ -394,7 +400,7 @@ class MainWindow(QMainWindow):
             project = load_project(proj_path)
         except Exception as exc:
             logger.exception("Failed to load project %s", proj_path)
-            QMessageBox.warning(self, "Błąd", f"Nie udało się wczytać projektu: {exc}")
+            self.error_handler.report("Błąd projektu", exc)
             return
 
         self.project_path = proj_path
@@ -458,7 +464,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Zapisano projekt: {self.project_path.name}", 4000)
         except Exception as exc:
             logger.exception("Failed to save project %s", self.project_path)
-            QMessageBox.warning(self, "Błąd", f"Nie udało się zapisać projektu: {exc}")
+            self.error_handler.report("Błąd projektu", exc)
 
     def _autosave_project(self) -> None:
         if self.project_path and self.current_project:
@@ -657,7 +663,7 @@ class MainWindow(QMainWindow):
         def on_err(msg: str) -> None:
             self.task_progress.finish_task()
             self._active_worker = None
-            QMessageBox.warning(self, "Błąd analizy czatu", msg)
+            self.error_handler.report("Błąd analizy czatu", msg)
 
         worker.peaks_ready.connect(on_ready)
         worker.error.connect(on_err)
@@ -705,6 +711,7 @@ class MainWindow(QMainWindow):
         )
 
         last_downloaded_id: list[str] = []
+        batch_errors: list[str] = []
 
         def on_prog(idx: int, total: int, pct: int, detail: str) -> None:
             self.task_progress.update_progress(idx, total, detail=detail, percent=pct)
@@ -716,7 +723,8 @@ class MainWindow(QMainWindow):
                 last_downloaded_id.append(cid)
 
         def on_err_clip(cid: str, msg: str) -> None:
-            self.statusBar().showMessage(f"Błąd pobierania {cid}: {msg}", 6000)
+            batch_errors.append(f"Klip {cid}: {msg}")
+            self.error_handler.report("Błąd pobierania", f"Klip {cid}: {msg}", show_dialog=False)
 
         def on_finished(ok: int, fail: int) -> None:
             self.task_progress.finish_task()
@@ -727,7 +735,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"Pobieranie zakończone: {ok} OK, {fail} błędów.", 6000
             )
-            if len(jobs) == 1 and last_downloaded_id:
+            if batch_errors:
+                self.error_handler.report_batch_summary("Błędy pobierania klipów", ok, batch_errors)
+            if len(jobs) == 1 and last_downloaded_id and not batch_errors:
                 self.play_clip(last_downloaded_id[0], False)
 
         worker.progress.connect(on_prog)
@@ -846,7 +856,7 @@ class MainWindow(QMainWindow):
             self.task_progress.finish_task()
             self._active_worker = None
             self._active_ai_clip_id = None
-            QMessageBox.warning(self, "Błąd OpenRouter AI", err)
+            self.error_handler.report("Błąd OpenRouter AI", err)
 
         self.ai_worker.progress_step.connect(on_step)
         self.ai_worker.transcribed.connect(on_transcribed)
@@ -899,6 +909,8 @@ class MainWindow(QMainWindow):
             self.clips_panel.set_batch_progress(True, cur, total, f"{cur}/{total}: {detail}")
             self.statusBar().showMessage(f"Analiza AI {cur}/{total}: {detail}")
 
+        ai_batch_errors: list[str] = []
+
         def on_clip_analyzed(cid: str, transcript: TranscriptResult, analysis: MemeAnalysis) -> None:
             clip = self._find_clip(cid)
             if clip:
@@ -909,6 +921,9 @@ class MainWindow(QMainWindow):
                 self._autosave_project()
 
         def on_clip_err(cid: str, msg: str) -> None:
+            err_msg = f"Klip {cid}: {msg}"
+            ai_batch_errors.append(err_msg)
+            self.error_handler.report("Błąd OpenRouter AI", err_msg, show_dialog=False)
             self.statusBar().showMessage(f"Błąd AI dla {cid}: {msg}", 6000)
 
         def on_finished(ok: int, fail: int) -> None:
@@ -917,6 +932,8 @@ class MainWindow(QMainWindow):
             self._ai_batch_worker = None
             self._active_worker = None
             self._active_cancel_fn = None
+            if ai_batch_errors:
+                self.error_handler.report_batch_summary("Błędy analizy AI", ok, ai_batch_errors)
             self.statusBar().showMessage(
                 f"Analiza wsadowa zakończona: {ok} OK, {fail} błędów.", 7000
             )
@@ -1040,11 +1057,24 @@ class MainWindow(QMainWindow):
                 self.clips_panel.set_clips(self.clips)
                 self._autosave_project()
 
+        batch_errors: list[str] = []
+
         def on_err(msg: str) -> None:
+            batch_errors.append(msg)
+            self.error_handler.report("Błąd eksportu", msg, show_dialog=False)
             self.statusBar().showMessage(msg, 6000)
 
         def on_all_done() -> None:
             self.task_progress.finish_task()
+            self.export_worker = None
+            self._active_worker = None
+            self._active_cancel_fn = None
+            self.clips_panel.set_clips(self.clips)
+            self._autosave_project()
+            exported_ok = len(jobs) - len(batch_errors)
+            if batch_errors:
+                self.error_handler.report_batch_summary("Błędy eksportu klipów", exported_ok, batch_errors)
+            self.statusBar().showMessage(f"Eksport zakończony. Pomyślnie wyeksportowano {exported_ok}/{len(jobs)} klipów.", 6000)
             self.export_worker = None
             self._active_worker = None
             self._active_cancel_fn = None

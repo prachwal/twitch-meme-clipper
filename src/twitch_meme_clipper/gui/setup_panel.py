@@ -143,6 +143,11 @@ class SetupPanel(QWidget):
         provider = self._settings.value("openrouter_stt_provider", "auto")
         llm_model = self._settings.value("openrouter_llm_model", DEFAULT_LLM_MODELS[0])
         
+        if llm_model == "google/gemini-2.5-flash":
+            llm_model = DEFAULT_LLM_MODELS[0]
+            self._settings.setValue("openrouter_llm_model", llm_model)
+            logger.info("Migrated retired LLM model google/gemini-2.5-flash -> %s", DEFAULT_LLM_MODELS[0])
+        
         saved_cli = self._settings.value("twitch_downloader_cli", "")
         cli_val = str(saved_cli) if saved_cli else resolve_twitch_downloader_cli()
         

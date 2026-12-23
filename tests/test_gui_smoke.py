@@ -266,3 +266,39 @@ def test_main_window_project_roundtrip(qapp, tmp_path):
     w.set_in_at_current()
     w._save_current_project()
     w.close()
+
+
+def test_central_error_handler(qapp):
+    from twitch_meme_clipper.gui.error_handler import CentralErrorHandler, format_user_error
+
+    formatted = format_user_error("HTTP 404: model google/gemini-2.5-flash is no longer available on OpenRouter")
+    assert "Wybrany model AI nie jest już dostępny na OpenRouter (404)" in formatted
+
+    handler = CentralErrorHandler()
+    handler.set_suppress_dialogs(True)
+
+    events = []
+    handler.error_reported.connect(lambda t, m: events.append((t, m)))
+
+    handler.report("Test Title", "HTTP 404: model google/gemini-2.5-flash is no longer available on OpenRouter")
+    assert len(events) == 1
+    assert events[0][0] == "Test Title"
+    assert "Wybrany model AI nie jest już dostępny na OpenRouter (404)" in events[0][1]
+
+    # Test report_batch_summary
+    errors = [f"Err {i}" for i in range(7)]
+    summary_msg = handler.report_batch_summary("Batch Summary", 3, errors)
+    assert "Sukcesów: 3, błędów: 7" in summary_msg
+    assert "z 2 więcej" in summary_msg or "więcej" in summary_msg
+
+
+def test_setup_panel_migration(qapp, tmp_path):
+    ini_path = tmp_path / "migration.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    settings.setValue("openrouter_llm_model", "google/gemini-2.5-flash")
+
+    panel = SetupPanel(settings=settings)
+    cfg = panel.get_settings()
+    from twitch_meme_clipper.ai.openrouter_client import DEFAULT_LLM_MODELS
+    assert cfg["llm_model"] == DEFAULT_LLM_MODELS[0]
+

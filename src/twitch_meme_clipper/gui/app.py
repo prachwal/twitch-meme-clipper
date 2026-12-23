@@ -40,6 +40,16 @@ def main() -> int:
     
     apply_dark_palette(app)
     window = MainWindow()
+
+    orig_excepthook = sys.excepthook
+    def gui_excepthook(exc_type, exc_value, exc_traceback):
+        if issubclass(exc_type, KeyboardInterrupt):
+            orig_excepthook(exc_type, exc_value, exc_traceback)
+            return
+        logger.critical("Uncaught exception", exc_info=(exc_type, exc_value, exc_traceback))
+        window.error_handler.report("Nieoczekiwany błąd", exc_value, show_dialog=True)
+    sys.excepthook = gui_excepthook
+
     window.show()
     return app.exec()
 
