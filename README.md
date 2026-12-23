@@ -1,45 +1,87 @@
 # Twitch Meme Clipper
 
-Projekt automatu do wykrywania memicznych momentów z Twitch VOD. Implementacja częściowa: GUI, MCP, pobieranie czatu/mediów, detekcja pików, OpenRouter STT/LLM i lokalny eksport klipów.
+Automat do wykrywania memicznych momentów z Twitch VOD w podejściu **chat-first i selektywnego audio**:
 
-**Aktywny cel: Python, chat-first, selektywne audio; aktualne interfejsy GUI i MCP.**
+`Pobranie czatu i metadanych → detekcja pików reakcji widowni → selektywne wycięcie okien audio → transkrypcja STT (Whisper) → kontekstowa ocena LLM (transkrypt + czat) → przegląd operatora w GUI/CLI → eksport lokalny FFmpeg lub publikacja na Twitch`
 
-Dostępny transkrypt + pełny czat → reakcje widowni → szersze fragmenty audio → Whisper → LLM (transkrypt + czat) → review → natywny klip przez Twitch API.
+Aplikacja udostępnia trzy interfejsy:
+- **GUI desktopowe (PySide6)** (`memeclip-gui`) — podgląd wideo/audio, zsynchronizowany czat, wyszukiwanie kandydatów, batchowa analiza AI z sygnalizacją postępu i statusów, edycja granic In/Out, podgląd notatek AI, zarządzanie projektami oraz panel aktywnych zadań w tle (`ActiveTasksPanel`).
+- **CLI** (`memeclip`) — diagnostyka środowiska (`doctor --json`), uruchamianie pipeline (`run`), przegląd i akceptacja kandydatów (`review`) oraz publikacja (`publish`).
+- **Serwer MCP** (`memeclip-mcp`) — pełne sterowanie pipeline'em, pobieraniem czatu/fragmentów i zadaniami z poziomu agentów LLM.
 
-- **[Pełna instrukcja obsługi, instalacji oraz konfiguracji TwitchDownloaderCLI i FFmpeg](USER_GUIDE.md)**
-- [Aktualna pełna specyfikacja Python](PYTHON_IMPLEMENTATION.md)
-- [Instrukcja dokończenia implementacji — szczegóły wszystkich issues](IMPLEMENTATION_GUIDE.md)
+---
+
+## Szybki start
+
+### Wymagania
+- **Python 3.12+**
+- **FFmpeg / ffprobe** w `PATH` lub skonfigurowane w zakładce *Setup*
+- **TwitchDownloaderCLI** w `PATH`, w katalogu `tools/` lub skonfigurowane w zakładce *Setup*
+- Klucz API **OpenRouter** (do transkrypcji Whisper oraz analizy memiczności LLM)
+
+Szczegółowa instrukcja instalacji narzędzi zewnętrznych i obsługi GUI znajduje się w **[USER_GUIDE.md](USER_GUIDE.md)**.
+
+### Instalacja i uruchomienie
+
+```powershell
+# Instalacja zależności (uv lub pip)
+uv sync --dev
+# lub:
+pip install -e .
+
+# Uruchomienie aplikacji GUI
+uv run memeclip-gui
+
+# Diagnostyka CLI
+uv run memeclip doctor --json
+
+# Uruchomienie serwera MCP (stdio)
+uv run memeclip-mcp
+```
+
+### Testy i linting
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\ruff.exe check .
+```
+
+*(Stan na 2026-12-23: `80 passed`, `ruff check .` bez błędów.)*
+
+---
+
+## Dokumentacja
+
+- **[Instrukcja obsługi, instalacji oraz konfiguracji TwitchDownloaderCLI i FFmpeg](USER_GUIDE.md)**
+- [Protokół benchmarku i kalibracji](docs/benchmark.md)
+- [ADR 0001 — Storage i cache](docs/adr/0001-storage.md)
+- [Specyfikacja architektury Python](PYTHON_IMPLEMENTATION.md)
+- [Szczegóły techniczne etapów PY01–PY10](IMPLEMENTATION_GUIDE.md)
 - [Projekt GUI (PySide6 + FFmpeg)](GUI_DESIGN.md)
-- [Pierwotna architektura referencyjna — nieaktywna](PROJECT.md)
-- [Issues](https://github.com/prachwal/twitch-meme-clipper/issues)
+- [GitHub Issues](https://github.com/prachwal/twitch-meme-clipper/issues)
 
-## Stan implementacji — audyt 2026-12-23
+---
 
-Potwierdzono 28 elementów implementacji/testów w kodzie na main; nie uruchamiano testów ani wywołań produkcyjnych. Żadne issue nie spełnia jeszcze wszystkich pierwotnych kryteriów. Aktualna implementacja używa GUI PySide6, OpenRouter STT/LLM, JSON project persistence oraz MCP. SQLite, lokalny faster-whisper i CLI pozostają propozycjami do weryfikacji/ADR. Natywna publikacja Twitch nie jest jeszcze zaimplementowana; lokalny eksport FFmpeg jej nie zastępuje.
+## Stan implementacji
 
-| Etap | Status | Potwierdzone / pozostało |
-|---|---|---:|
-| [[PY01] Bootstrap Python CLI i kontrakty danych](https://github.com/prachwal/twitch-meme-clipper/issues/4) | Częściowo | 4 / 3 |
-| [[PY02] Metadane i pobranie dostępnej transkrypcji oraz czatu](https://github.com/prachwal/twitch-meme-clipper/issues/1) | Częściowo | 4 / 3 |
-| [[PY03] Detektor reakcji widzów i ranking pików](https://github.com/prachwal/twitch-meme-clipper/issues/9) | Częściowo | 3 / 3 |
-| [[PY04] Pobranie szerokiego audio wyłącznie dla pików](https://github.com/prachwal/twitch-meme-clipper/issues/5) | Częściowo | 3 / 3 |
-| [[PY05] Whisper na wybranych fragmentach](https://github.com/prachwal/twitch-meme-clipper/issues/8) | Częściowo | 3 / 3 |
-| [[PY06] Pakiet kontekstu dla LLM](https://github.com/prachwal/twitch-meme-clipper/issues/2) | Częściowo | 3 / 3 |
-| [[PY07] LLM: ocena memicznego potencjału i dokładne cięcie](https://github.com/prachwal/twitch-meme-clipper/issues/10) | Częściowo | 3 / 3 |
-| [[PY08] Trwały pipeline, cache, CLI oraz diagnostyka](https://github.com/prachwal/twitch-meme-clipper/issues/6) | Częściowo | 3 / 3 |
-| [[PY09] Twitch OAuth oraz natywne tworzenie klipu z VOD](https://github.com/prachwal/twitch-meme-clipper/issues/7) | Brak natywnej publikacji | 1 / 3 |
-| [[PY10] Benchmark i testy akceptacyjne pełnego pipeline](https://github.com/prachwal/twitch-meme-clipper/issues/3) | Częściowo | 1 / 3 |
+### Core pipeline (PY01–PY10)
 
-**Priorytet:** wyeliminować wymóg pełnego VOD w selektywnej analizie, mapować offsety per fragment, dodać MCP do pobierania fragmentu i orkiestracji, oddzielić rekomendację AI od zatwierdzenia przez operatora. Następnie OAuth/Helix publikacja i test E2E.
+| Etap | Status | Zakres zrealizowany |
+|---|---|---|
+| [[PY01] Bootstrap Python CLI i kontrakty danych](https://github.com/prachwal/twitch-meme-clipper/issues/4) | Zamknięte | `cli.py` (`doctor`, `run`, `review`, `publish`), `models.py` v1.1, `config.py`, CI |
+| [[PY02] Metadane i pobranie dostępnej transkrypcji oraz czatu](https://github.com/prachwal/twitch-meme-clipper/issues/1) | Zamknięte | `providers/twitch.py` (Helix), normalizacja czatu JSONL + HMAC `user_hash` |
+| [[PY03] Detektor reakcji widzów i ranking pików](https://github.com/prachwal/twitch-meme-clipper/issues/9) | Zamknięte | `chat/peak_detector.py` (biny 5s, baseline MAD, anty-spam/bot/raid, łączenie okien) |
+| [[PY04] Pobranie szerokiego audio wyłącznie dla pików](https://github.com/prachwal/twitch-meme-clipper/issues/5) | Zamknięte | `media/window_service.py` (okna ±90s, cache SHA256, `origin_ms`, brak fallbacku do pełnego VOD) |
+| [[PY05] Whisper na wybranych fragmentach](https://github.com/prachwal/twitch-meme-clipper/issues/8) | Zamknięte | `ai/openrouter_client.py` + `ai/asr_service.py` (STT, remapowanie `origin_ms`, cache, retry) |
+| [[PY06] Pakiet kontekstu dla LLM](https://github.com/prachwal/twitch-meme-clipper/issues/2) | Zamknięte | `ai/context_builder.py` (próbkowanie czatu, `evidence_ids`, redakcja PII, izolacja prompt injection) |
+| [[PY07] LLM: ocena memicznego potencjału i dokładne cięcie](https://github.com/prachwal/twitch-meme-clipper/issues/10) | Zamknięte | `ai/meme_evaluator.py` (walidacja 5–60s i dowodów, NMS, oddzielenie oceny AI od akceptacji operatora) |
+| [[PY08] Trwały pipeline, cache, CLI oraz diagnostyka](https://github.com/prachwal/twitch-meme-clipper/issues/6) | Zamknięte | `pipeline/service.py` (`PipelineJob`, wznawianie, stany błędów), MCP stdio, `ActiveTasksPanel` |
+| [[PY09] Twitch OAuth oraz natywne tworzenie klipu z VOD](https://github.com/prachwal/twitch-meme-clipper/issues/7) | Otwarte (kod gotowy offline) | `auth/twitch_oauth.py` (PKCE S256) + `pipeline/publication.py` + testy mockowe; czeka na *live smoke test* |
+| [[PY10] Benchmark i testy akceptacyjne pełnego pipeline](https://github.com/prachwal/twitch-meme-clipper/issues/3) | Otwarte (E2E offline gotowe) | `tests/test_pipeline_e2e.py` + `docs/benchmark.md`; czeka na *gold-set* 5+ VOD i kalibrację |
 
-## Plan realizacji (pełne kryteria pozostają otwarte)
-- [ ] [PY01 — Bootstrap Python CLI i kontrakty danych](https://github.com/prachwal/twitch-meme-clipper/issues/4) — zależności: —
-- [ ] [PY02 — Metadane i pobranie dostępnej transkrypcji oraz czatu](https://github.com/prachwal/twitch-meme-clipper/issues/1) — zależności: PY01
-- [ ] [PY03 — Detektor reakcji widzów i ranking pików](https://github.com/prachwal/twitch-meme-clipper/issues/9) — zależności: PY02
-- [ ] [PY04 — Pobranie szerokiego audio wyłącznie dla pików](https://github.com/prachwal/twitch-meme-clipper/issues/5) — zależności: PY03
-- [ ] [PY05 — Whisper na wybranych fragmentach](https://github.com/prachwal/twitch-meme-clipper/issues/8) — zależności: PY04
-- [ ] [PY06 — Pakiet kontekstu dla LLM](https://github.com/prachwal/twitch-meme-clipper/issues/2) — zależności: PY03,PY05
-- [ ] [PY07 — LLM: ocena memicznego potencjału i dokładne cięcie](https://github.com/prachwal/twitch-meme-clipper/issues/10) — zależności: PY06
-- [ ] [PY08 — Trwały pipeline, cache, CLI oraz diagnostyka](https://github.com/prachwal/twitch-meme-clipper/issues/6) — zależności: PY01–PY07
-- [ ] [PY09 — Twitch OAuth oraz natywne tworzenie klipu z VOD](https://github.com/prachwal/twitch-meme-clipper/issues/7) — zależności: PY01,PY07,PY08
-- [ ] [PY10 — Benchmark i testy akceptacyjne pełnego pipeline](https://github.com/prachwal/twitch-meme-clipper/issues/3) — zależności: PY02–PY09
+### Dalsze prace (nowe issues)
+
+- [ ] [#11 — GUI: Pełna publikacja natywna Twitch OAuth (PKCE) bezpośrednio z okna aplikacji](https://github.com/prachwal/twitch-meme-clipper/issues/11)
+- [ ] [#12 — GUI: Przeniesienie ffprobe (`MediaProbeWorker`) do wątku tła przy pierwszym otwarciu pliku](https://github.com/prachwal/twitch-meme-clipper/issues/12)
+- [ ] [#13 — Bezpieczeństwo: Przechowywanie klucza OpenRouter API i tokenów Twitch w OS Keyring zamiast QSettings](https://github.com/prachwal/twitch-meme-clipper/issues/13)
+- [ ] [#14 — CI/CD & Release: Budowanie paczki Windows (`.exe`) przez PyInstaller/Nuitka i weryfikacja GitHub Actions](https://github.com/prachwal/twitch-meme-clipper/issues/14)
