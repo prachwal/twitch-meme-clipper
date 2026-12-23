@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -115,11 +116,14 @@ class ClipsPanel(QWidget):
 
         # Add color legend right above self.table
         legend_label = QLabel(
-            "Legenda statusów:  🟢 Zielony = Zatwierdzeny (do eksportu)   |   🔴 Czerwony = Odrzucony (fałszywy alarm)   |   ⚪ Domyślny = Szkic / Wyeksportowany",
+            "Legenda statusów:  🟢 Zielony = Zatwierdzony (do eksportu)   |   🔴 Czerwony = Odrzucony (fałszywy alarm)   |   ⚪ Domyślny = Szkic / Wyeksportowany",
             self,
         )
         legend_label.setWordWrap(True)
         layout.addWidget(legend_label)
+
+        # Table + details preview in a vertical splitter so there is no dead padding
+        table_splitter = QSplitter(Qt.Orientation.Vertical, self)
 
         # Table widget for clips (6 columns)
         self.table = QTableWidget(0, 6)
@@ -133,17 +137,20 @@ class ClipsPanel(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_table_context_menu)
-        layout.addWidget(self.table)
+        table_splitter.addWidget(self.table)
 
         # Add notes & details preview box below self.table
         details_group = QGroupBox("Podgląd notatki i szczegółów klipu", self)
         details_layout = QVBoxLayout(details_group)
+        details_layout.setContentsMargins(6, 6, 6, 6)
         self.details_view = QPlainTextEdit(self)
         self.details_view.setReadOnly(True)
-        self.details_view.setMaximumHeight(90)
+        self.details_view.setMinimumHeight(70)
         self.details_view.setPlaceholderText("Kliknij klip na liście, aby zobaczyć pełną notatkę, ocenę AI i szczegóły...")
         details_layout.addWidget(self.details_view)
-        layout.addWidget(details_group)
+        table_splitter.addWidget(details_group)
+        table_splitter.setSizes([280, 110])
+        layout.addWidget(table_splitter, stretch=1)
 
         # Batch progress row (hidden by default)
         self.batch_progress_widget = QWidget(self)
@@ -278,6 +285,9 @@ class ClipsPanel(QWidget):
         if clip.transcript and clip.transcript.text:
             lines.append(f"Transkrypt: {clip.transcript.text[:300]}")
         self.details_view.setPlainText("\n".join(lines))
+
+    def _find_clip(self, clip_id: str) -> ClipSegment | None:
+        return next((c for c in self._clips if c.id == clip_id), None)
 
     def _on_selection_changed(self) -> None:
         ids = self.selected_clip_ids()

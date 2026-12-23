@@ -15,14 +15,33 @@
       "type": "shell",
       "label": "Run Pytest",
       "command": "${workspaceFolder}/.venv/Scripts/pytest.exe",
-      "args": ["-v"],
+      "args": ["-q"],
+      "options": {
+        "env": {
+          "QT_QPA_PLATFORM": "offscreen"
+        }
+      },
       "group": "test"
     },
     {
       "type": "shell",
       "label": "Run Ruff Check",
       "command": "${workspaceFolder}/.venv/Scripts/ruff.exe",
-      "args": ["check", "src", "tests"],
+      "args": ["check", "."],
+      "group": "none"
+    },
+    {
+      "type": "shell",
+      "label": "Run Memeclip Doctor",
+      "command": "${workspaceFolder}/.venv/Scripts/memeclip.exe",
+      "args": ["doctor", "--json"],
+      "group": "none"
+    },
+    {
+      "type": "shell",
+      "label": "Run MCP Server (stdio)",
+      "command": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "args": ["-m", "twitch_meme_clipper.mcp.server"],
       "group": "none"
     }
   ]
