@@ -4,6 +4,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
+from twitch_meme_clipper.ai.asr_service import transcribe_with_cache
+from twitch_meme_clipper.ai.meme_evaluator import validate_llm_evaluation
 from twitch_meme_clipper.ai.openrouter_client import OpenRouterClient
 from twitch_meme_clipper.chat.peak_detector import extract_correlated_chat
 from twitch_meme_clipper.media.audio_extract import extract_audio_snippet
@@ -33,6 +35,7 @@ class AiWorker(QThread):
         run_analysis: bool = True,
         chat_path: Path | None = None,
         clip_id: str | None = None,
+        cache_dir: Path | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -47,6 +50,7 @@ class AiWorker(QThread):
         self.run_analysis = run_analysis
         self.chat_path = chat_path
         self.clip_id = clip_id
+        self.cache_dir = cache_dir
 
     def run(self) -> None:
         logger.info("Starting AiWorker for %s (%dms - %dms)", self.input_path, self.start_ms, self.end_ms)
@@ -60,16 +64,28 @@ class AiWorker(QThread):
 
             extract_audio_snippet(self.input_path, tmp_path, self.start_ms, self.end_ms)
 
-            self.status_changed.emit("Wysyłanie do OpenRouter STT...")
+            self.status_changed.emit("Rozpoznawanie mowy (STT)...")
             self.progress_step.emit(2, total, f"Krok 2/{total}: Rozpoznawanie mowy ({self.stt_model})...")
             client = OpenRouterClient(api_key=self.api_key)
-            transcript = client.transcribe_audio(
-                tmp_path,
-                model=self.stt_model,
-                language=self.language,
-                origin_ms=self.start_ms,
-                provider_order=self.provider_order,
-            )
+            if self.cache_dir is not None:
+                transcript = transcribe_with_cache(
+                    tmp_path,
+                    self.cache_dir,
+                    client,
+                    model=self.stt_model,
+                    language=self.language,
+                    origin_ms=self.start_ms,
+                    provider_order=self.provider_order,
+                    cloud_processing_allowed=True,
+                )
+            else:
+                transcript = client.transcribe_audio(
+                    tmp_path,
+                    model=self.stt_model,
+                    language=self.language,
+                    origin_ms=self.start_ms,
+                    provider_order=self.provider_order,
+                )
             self.transcribed.emit(transcript)
 
             if self.run_analysis:
@@ -78,7 +94,6 @@ class AiWorker(QThread):
                 chat_context = None
                 if self.chat_path and self.chat_path.exists():
                     try:
-                        from twitch_meme_clipper.chat.peak_detector import extract_correlated_chat
                         chat_context = extract_correlated_chat(self.chat_path, self.start_ms, self.end_ms)
                     except Exception:
                         logger.exception("Failed to extract correlated chat for AI analysis")
@@ -90,6 +105,11 @@ class AiWorker(QThread):
                     range_end_ms=self.end_ms,
                     chat_context=chat_context,
                 )
+                valid, eval_warnings = validate_llm_evaluation(
+                    analysis, window_start_ms=self.start_ms, window_end_ms=self.end_ms
+                )
+                if not valid:
+                    logger.warning("LLM evaluation validation warnings: %s", eval_warnings)
                 self.analyzed.emit(analysis)
 
             self.status_changed.emit("Gotowe.")
@@ -119,6 +139,7 @@ class AiBatchWorker(QThread):
         language: str = "pl",
         provider_order: list[str] | None = None,
         chat_path: Path | None = None,
+        cache_dir: Path | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -130,6 +151,7 @@ class AiBatchWorker(QThread):
         self.language = language
         self.provider_order = provider_order
         self.chat_path = chat_path
+        self.cache_dir = cache_dir
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -156,13 +178,25 @@ class AiBatchWorker(QThread):
                 extract_audio_snippet(self.input_path, tmp_path, clip.start_ms, clip.end_ms)
 
                 self.progress.emit(idx, total, f"{clip.title} — [2/3 transkrypcja]")
-                transcript = client.transcribe_audio(
-                    tmp_path,
-                    model=self.stt_model,
-                    language=self.language,
-                    origin_ms=clip.start_ms,
-                    provider_order=self.provider_order,
-                )
+                if self.cache_dir is not None:
+                    transcript = transcribe_with_cache(
+                        tmp_path,
+                        self.cache_dir,
+                        client,
+                        model=self.stt_model,
+                        language=self.language,
+                        origin_ms=clip.start_ms,
+                        provider_order=self.provider_order,
+                        cloud_processing_allowed=True,
+                    )
+                else:
+                    transcript = client.transcribe_audio(
+                        tmp_path,
+                        model=self.stt_model,
+                        language=self.language,
+                        origin_ms=clip.start_ms,
+                        provider_order=self.provider_order,
+                    )
 
                 chat_context = None
                 if self.chat_path and self.chat_path.exists():
@@ -179,6 +213,11 @@ class AiBatchWorker(QThread):
                     range_end_ms=clip.end_ms,
                     chat_context=chat_context,
                 )
+                valid, eval_warnings = validate_llm_evaluation(
+                    analysis, window_start_ms=clip.start_ms, window_end_ms=clip.end_ms
+                )
+                if not valid:
+                    logger.warning("LLM evaluation validation warnings for clip %s: %s", clip.id, eval_warnings)
 
                 self.clip_analyzed.emit(clip.id, transcript, analysis)
                 succeeded += 1

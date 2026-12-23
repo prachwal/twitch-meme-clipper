@@ -1,10 +1,8 @@
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox,
-    QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -20,40 +18,32 @@ class AiPanel(QWidget):
     transcribe_requested = Signal(bool)  # run_analysis
     apply_ai_range_requested = Signal(int, int, str)  # start_ms, end_ms, title
     save_result_requested = Signal()
+    open_setup_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._current_transcript: TranscriptResult | None = None
         self._current_analysis: MemeAnalysis | None = None
+        self._config: dict = {
+            "api_key": None,
+            "stt_model": DEFAULT_STT_MODELS[0],
+            "llm_model": DEFAULT_LLM_MODELS[0],
+            "language": "pl",
+            "provider_order": None,
+        }
 
         layout = QVBoxLayout(self)
 
-        form_layout = QFormLayout()
-        
-        self.api_key_edit = QLineEdit()
-        self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_edit.setPlaceholderText("OPENROUTER_API_KEY (opcjonalnie z env)")
-        form_layout.addRow("Klucz API:", self.api_key_edit)
-
-        self.stt_combo = QComboBox()
-        self.stt_combo.setEditable(True)
-        self.stt_combo.addItems(DEFAULT_STT_MODELS)
-        form_layout.addRow("Model STT:", self.stt_combo)
-
-        self.language_combo = QComboBox()
-        self.language_combo.addItems(["pl", "en", "auto"])
-        form_layout.addRow("Język:", self.language_combo)
-
-        self.provider_combo = QComboBox()
-        self.provider_combo.addItems(["auto", "groq", "deepinfra"])
-        form_layout.addRow("Dostawca STT:", self.provider_combo)
-
-        self.llm_combo = QComboBox()
-        self.llm_combo.setEditable(True)
-        self.llm_combo.addItems(DEFAULT_LLM_MODELS)
-        form_layout.addRow("Model LLM:", self.llm_combo)
-
-        layout.addLayout(form_layout)
+        group_config = QGroupBox("Aktywna konfiguracja (z zakładki Setup)", self)
+        group_config_layout = QVBoxLayout(group_config)
+        self.lbl_config = QLabel()
+        self.lbl_config.setWordWrap(True)
+        group_config_layout.addWidget(self.lbl_config)
+        self.btn_open_setup = QPushButton("Zmień w Setup")
+        self.btn_open_setup.clicked.connect(self.open_setup_requested.emit)
+        group_config_layout.addWidget(self.btn_open_setup)
+        layout.addWidget(group_config)
+        self._update_config_label()
 
         btn_layout = QHBoxLayout()
         self.transcribe_btn = QPushButton("Transkrybuj fragment")
@@ -90,31 +80,29 @@ class AiPanel(QWidget):
         self.save_btn.clicked.connect(self.save_result_requested.emit)
 
     def get_settings(self) -> dict:
-        key = self.api_key_edit.text().strip()
-        provider_choice = self.provider_combo.currentText().strip()
-        provider_order = None if provider_choice == "auto" else [provider_choice]
-
-        return {
-            "api_key": key if key else None,
-            "stt_model": self.stt_combo.currentText().strip(),
-            "llm_model": self.llm_combo.currentText().strip(),
-            "language": self.language_combo.currentText().strip(),
-            "provider": provider_choice,
-            "provider_order": provider_order,
-        }
+        return dict(self._config)
 
     def apply_settings(self, cfg: dict) -> None:
-        if "api_key" in cfg:
-            val = cfg["api_key"]
-            self.api_key_edit.setText(str(val) if val else "")
-        if "stt_model" in cfg:
-            self.stt_combo.setCurrentText(str(cfg["stt_model"]))
-        if "language" in cfg:
-            self.language_combo.setCurrentText(str(cfg["language"]))
+        if not cfg:
+            return
+        for k in ["api_key", "stt_model", "llm_model", "language"]:
+            if k in cfg and cfg[k] is not None:
+                self._config[k] = cfg[k]
         if "provider" in cfg:
-            self.provider_combo.setCurrentText(str(cfg["provider"]))
-        if "llm_model" in cfg:
-            self.llm_combo.setCurrentText(str(cfg["llm_model"]))
+            p = cfg["provider"]
+            if p and p != "auto":
+                self._config["provider_order"] = [p] if isinstance(p, str) else p
+            else:
+                self._config["provider_order"] = None
+        if "provider_order" in cfg:
+            self._config["provider_order"] = cfg["provider_order"]
+        self._update_config_label()
+
+    def _update_config_label(self) -> None:
+        stt = self._config.get("stt_model", "unknown")
+        llm = self._config.get("llm_model", "unknown")
+        lang = self._config.get("language", "pl")
+        self.lbl_config.setText(f"STT: {stt} | LLM: {llm} | Język: {lang}")
 
     def set_busy(self, busy: bool) -> None:
         self.transcribe_btn.setEnabled(not busy)

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from twitch_meme_clipper.ai.meme_evaluator import approve_clip, invalidate_approval_if_changed
 from twitch_meme_clipper.gui.ai_panel import AiPanel
 from twitch_meme_clipper.gui.ai_worker import AiBatchWorker, AiWorker
 from twitch_meme_clipper.gui.chat_panel import ChatPanel
@@ -46,6 +47,7 @@ from twitch_meme_clipper.models import (
     MemeAnalysis,
     TranscriptResult,
 )
+from twitch_meme_clipper.pipeline.publication import quantize_clip_bounds
 from twitch_meme_clipper.storage.analysis_io import save_analysis_bundle
 from twitch_meme_clipper.storage.project_io import load_project, save_project
 
@@ -246,16 +248,17 @@ class MainWindow(QMainWindow):
         self.chat_panel.seek_requested.connect(self.player_widget.seek_ms)
 
         # ClipsPanel connections
-        self.clips_panel.set_in_clicked.connect(self.set_in_at_current)
-        self.clips_panel.set_out_clicked.connect(self.set_out_at_current)
-        self.clips_panel.preview_loop_toggled.connect(self.controls.set_loop_checked)
+        self.clips_panel.update_clip_bounds_requested.connect(self.update_clip_bounds)
         self.clips_panel.add_clip_requested.connect(self.add_clip)
+        self.clips_panel.preview_publish_requested.connect(self.preview_publish_clip)
+        self.clips_panel.set_clips_status_requested.connect(self.set_clips_status_batch)
+        self.ai_panel.open_setup_requested.connect(self.open_setup_tab)
         self.clips_panel.detect_chat_params_requested.connect(self.detect_candidates_from_chat)
         self.clips_panel.clip_selected.connect(self.on_clip_selected)
         self.clips_panel.play_clip_requested.connect(self.play_clip)
         self.clips_panel.analyze_selected_ai_requested.connect(self.analyze_clip_with_ai)
         self.clips_panel.analyze_batch_requested.connect(self.analyze_clips_batch)
-        self.clips_panel.cancel_batch_requested.connect(self.cancel_active_task)
+
         self.clips_panel.download_clips_media_requested.connect(self.download_clips_media_batch)
         self.clips_panel.set_clips_status_requested.connect(self.set_clips_status_batch)
         self.clips_panel.delete_clips_requested.connect(self.delete_clips_batch)
@@ -566,11 +569,50 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Usunięto projekt: {proj_dir.name}", 5000)
         return True
 
-    # --- Playback & Range Controls ---
+    def update_clip_bounds(self, clip_id: str) -> None:
+        clip = self._find_clip(clip_id)
+        if not clip:
+            return
+        clip.start_ms = self.in_ms
+        clip.end_ms = self.out_ms
+        vod_id = self.current_project.vod_id if self.current_project else ""
+        invalidate_approval_if_changed(clip, vod_id)
+        self.clips_panel.set_clips(self.clips)
+        self.clips_panel.show_clip_details(clip)
+        self._autosave_project()
+        self.statusBar().showMessage(f"Zaktualizowano granice klipu '{clip.title}' na {self.in_ms}ms – {self.out_ms}ms", 4000)
 
     def seek_relative(self, delta_ms: int) -> None:
         cur = self.player_widget.position_ms()
         self.player_widget.seek_ms(max(0, cur + delta_ms))
+
+    def preview_publish_clip(self, clip_id: str) -> None:
+        clip = self._find_clip(clip_id)
+        if not clip:
+            return
+        if clip.status != "approved":
+            QMessageBox.information(
+                self,
+                "Klip niezatwierdzony",
+                f"Klip '{clip.title}' nie ma statusu 'approved'. Zatwierdź go przed podglądem publikacji.",
+            )
+            return
+
+        vod_duration_ms = self.media_info.duration_ms if self.media_info else None
+        q_bounds = quantize_clip_bounds(clip.start_ms, clip.end_ms, vod_duration_ms, clip.punchline_ms)
+        vod_id = self.current_project.vod_id if self.current_project else "N/A"
+
+        msg = (
+            f"Twitch Helix Publication Preview for klip: {clip.title}\n\n"
+            f"• VOD ID: {vod_id}\n"
+            f"• VOD Offset (end_sec): {q_bounds.end_sec}s\n"
+            f"• Duration: {q_bounds.duration_s}s\n"
+            f"• Effective Range: {q_bounds.effective_start_ms}ms – {q_bounds.effective_end_ms}ms\n"
+            f"• Needs Review: {q_bounds.needs_review}\n"
+            f"• Approved Content Hash: {clip.human_review.approved_content_hash}\n\n"
+            f"Note: Actual POST /helix/videos/clips runs via `memeclip publish --confirm` or MCP `publish_approved` once `TWITCH_CLIENT_ID` & OAuth token are configured."
+        )
+        QMessageBox.information(self, "Twitch Helix Publication Preview", msg)
 
     def on_duration_changed(self, duration_ms: int) -> None:
         if duration_ms > 0:
@@ -665,10 +707,19 @@ class MainWindow(QMainWindow):
 
     def set_clips_status_batch(self, clip_ids: list[str], status: str) -> None:
         changed = 0
+        vod_id = self.current_project.vod_id if self.current_project else ""
         for cid in clip_ids:
             clip = self._find_clip(cid)
             if clip:
-                clip.status = status  # type: ignore[assignment]
+                if status == "approved":
+                    approve_clip(clip, vod_id)
+                elif status == "rejected":
+                    clip.status = "rejected"
+                    clip.human_review.status = "rejected"
+                    clip.human_review.approved_content_hash = None
+                else:
+                    clip.status = status  # type: ignore[assignment]
+                    clip.human_review.status = status
                 changed += 1
         if changed:
             self.clips_panel.set_clips(self.clips)
@@ -698,6 +749,10 @@ class MainWindow(QMainWindow):
     def detect_candidates_from_chat(
         self, window_sec: int = 5, min_unique_users: int = 3, max_peaks: int = 20
     ) -> None:
+        if self._active_worker is not None and self._active_worker.isRunning():
+            self.statusBar().showMessage("Trwa już inna operacja w tle — poczekaj na zakończenie.", 4000)
+            return
+
         if (
             not self.current_project
             or not self.current_project.chat_path
@@ -711,6 +766,7 @@ class MainWindow(QMainWindow):
             return
 
         chat_path = Path(self.current_project.chat_path)
+        self.clips_panel.btn_detect_chat.setEnabled(False)
         self.task_progress.start_task(
             "Wyszukiwanie rokujących fragmentów (Czat)",
             total=0,
@@ -728,8 +784,10 @@ class MainWindow(QMainWindow):
         self._active_cancel_fn = None
 
         def on_ready(peaks: list) -> None:
+            self.clips_panel.btn_detect_chat.setEnabled(True)
             self.task_progress.finish_task()
             self._active_worker = None
+            worker.deleteLater()
             if not peaks:
                 QMessageBox.information(
                     self, "Brak pików", "Nie wykryto wyraźnych pików reakcji na czacie."
@@ -740,7 +798,7 @@ class MainWindow(QMainWindow):
                 if self.media_info and self.media_info.duration_ms > 0
                 else 10**9
             )
-            added_ids: list[str] = []
+            first_clip: ClipSegment | None = None
             for idx, p in enumerate(peaks, start=1):
                 end_ms = min(max_dur, max(p.window_start_ms + 5000, p.window_end_ms))
                 clip = ClipSegment(
@@ -751,16 +809,23 @@ class MainWindow(QMainWindow):
                     notes=" | ".join(p.sample_messages[:2]),
                 )
                 self.clips.append(clip)
-                added_ids.append(clip.id)
+                if first_clip is None:
+                    first_clip = clip
             self.clips_panel.set_clips(self.clips)
             self._autosave_project()
-            if added_ids:
-                self.on_clip_selected(added_ids[0])
+            if first_clip is not None:
+                self.in_ms = first_clip.start_ms
+                self.out_ms = first_clip.end_ms
+                self.controls.set_range_ms(self.in_ms, self.out_ms)
+                self.clips_panel.update_selection(self.in_ms, self.out_ms)
+                self.clips_panel.show_clip_details(first_clip)
             self.statusBar().showMessage(f"Wykryto {len(peaks)} kandydatów z czatu.", 5000)
 
         def on_err(msg: str) -> None:
+            self.clips_panel.btn_detect_chat.setEnabled(True)
             self.task_progress.finish_task()
             self._active_worker = None
+            worker.deleteLater()
             self.error_handler.report("Błąd analizy czatu", msg)
 
         worker.peaks_ready.connect(on_ready)

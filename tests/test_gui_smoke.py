@@ -20,7 +20,7 @@ from twitch_meme_clipper.gui.playback_controls import (
 )
 from twitch_meme_clipper.gui.setup_panel import SetupPanel
 from twitch_meme_clipper.gui.twitch_vod_dialog import TwitchVodDialog
-from twitch_meme_clipper.models import ClipSegment, MemeAnalysis, TranscriptResult
+from twitch_meme_clipper.models import ClipProject, ClipSegment, MemeAnalysis, TranscriptResult
 
 
 @pytest.fixture(scope="session")
@@ -56,6 +56,7 @@ def test_playback_controls(qapp):
 def test_clips_panel(qapp):
     panel = ClipsPanel()
     panel.update_selection(1000, 6000)
+    assert panel.btn_update_bounds is not None
     
     clip1 = ClipSegment(
         id="test1",
@@ -115,8 +116,39 @@ def test_clips_panel(qapp):
     assert not tp.isVisible()
 
 
+def test_main_window_approve_and_update_bounds(qapp, tmp_path):
+    w = MainWindow()
+    clip = ClipSegment(
+        id="c1",
+        title="Smoke Clip",
+        start_ms=1000,
+        end_ms=6000,
+        status="draft",
+    )
+    w.clips = [clip]
+    w.current_project = ClipProject(vod_id="123456", clips=w.clips)
+    w.clips_panel.set_clips(w.clips)
+
+    # 1. Approve clip -> verify status and approved_content_hash
+    w.set_clips_status_batch(["c1"], "approved")
+    assert clip.human_review.status == "approved"
+    assert clip.human_review.approved_content_hash is not None
+
+    # 2. Change in_ms/out_ms and update bounds -> verify hash invalidated and status draft/pending
+    w.in_ms = 2000
+    w.out_ms = 8000
+    w.update_clip_bounds("c1")
+    assert clip.start_ms == 2000
+    assert clip.end_ms == 8000
+    assert clip.status == "draft"
+    assert clip.human_review.status == "pending"
+    w.close()
+
+
 def test_ai_panel(qapp):
     panel = AiPanel()
+    panel.apply_settings({"stt_model": "test-stt", "llm_model": "test-llm", "language": "en"})
+    assert "STT: test-stt" in panel.lbl_config.text()
     settings = panel.get_settings()
     assert "stt_model" in settings
     assert "llm_model" in settings

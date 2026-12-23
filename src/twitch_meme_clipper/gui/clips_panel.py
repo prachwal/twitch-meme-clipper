@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -36,15 +35,12 @@ def format_ms(ms: int) -> str:
 
 
 class ClipsPanel(QWidget):
-    set_in_clicked = Signal()
-    set_out_clicked = Signal()
-    preview_loop_toggled = Signal(bool)
     add_clip_requested = Signal(str)  # title
+    update_clip_bounds_requested = Signal(str)  # clip_id
     detect_chat_clicked = Signal()
     detect_chat_params_requested = Signal(int, int, int)  # window_sec, min_unique_users, max_peaks
     analyze_selected_ai_requested = Signal(str)  # clip_id
     analyze_batch_requested = Signal(list)       # list[str] of clip IDs
-    cancel_batch_requested = Signal()
     clip_selected = Signal(str)  # clip_id
     delete_clip_requested = Signal(str)  # clip_id (backward compat)
     play_clip_requested = Signal(str, bool)  # clip_id, loop
@@ -59,6 +55,7 @@ class ClipsPanel(QWidget):
     export_clips_requested = Signal(list, bool)         # list[str] clip_ids, accurate
     set_clips_status_requested = Signal(list, str)      # list[str] clip_ids, status
     delete_clips_requested = Signal(list)               # list[str] clip_ids
+    preview_publish_requested = Signal(str)             # clip_id
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -109,7 +106,12 @@ class ClipsPanel(QWidget):
 
         add_clip_row = QHBoxLayout()
         self.btn_add_clip = QPushButton("Dodaj klip")
+        self.btn_update_bounds = QPushButton("Aktualizuj granice")
+        self.btn_update_bounds.setToolTip("Aktualizuje początek i koniec zaznaczonego klipu na podstawie bieżącego zakresu In/Out.")
+        self.btn_update_bounds.setEnabled(False)
+        self.btn_update_bounds.clicked.connect(self._on_update_bounds_clicked)
         add_clip_row.addWidget(self.btn_add_clip)
+        add_clip_row.addWidget(self.btn_update_bounds)
         group_add_layout.addLayout(add_clip_row)
 
         layout.addWidget(group_add)
@@ -151,18 +153,6 @@ class ClipsPanel(QWidget):
         table_splitter.addWidget(details_group)
         table_splitter.setSizes([280, 110])
         layout.addWidget(table_splitter, stretch=1)
-
-        # Batch progress row (hidden by default)
-        self.batch_progress_widget = QWidget(self)
-        batch_progress_layout = QHBoxLayout(self.batch_progress_widget)
-        batch_progress_layout.setContentsMargins(0, 0, 0, 0)
-        self.batch_progress = QProgressBar()
-        self.btn_cancel_batch = QPushButton("Przerwij")
-        self.btn_cancel_batch.clicked.connect(self.cancel_batch_requested.emit)
-        batch_progress_layout.addWidget(self.batch_progress)
-        batch_progress_layout.addWidget(self.btn_cancel_batch)
-        self.batch_progress_widget.setVisible(False)
-        layout.addWidget(self.batch_progress_widget)
 
         # Group 2: Eksport klipów & AI analysis & status buttons
         group_export = QGroupBox("Akcje i eksport", self)
@@ -233,34 +223,41 @@ class ClipsPanel(QWidget):
         self._current_out_ms = out_ms
 
     def set_clips(self, clips: list[ClipSegment]) -> None:
-        self._clips = clips
-        self.table.setRowCount(len(clips))
         from PySide6.QtGui import QBrush, QColor
-        for row, clip in enumerate(clips):
-            self.table.setItem(row, 0, QTableWidgetItem(clip.title))
-            self.table.setItem(row, 1, QTableWidgetItem(format_ms(clip.start_ms)))
-            self.table.setItem(row, 2, QTableWidgetItem(format_ms(clip.end_ms)))
-            self.table.setItem(row, 3, QTableWidgetItem(format_ms(clip.duration_ms)))
-            self.table.setItem(row, 4, QTableWidgetItem(clip.status))
-            self.table.setItem(row, 5, QTableWidgetItem(clip.notes))
-            self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole, clip.id)
 
-            tooltip_text = clip.notes or clip.title
-            for col in range(6):
-                item = self.table.item(row, col)
-                if item:
-                    item.setToolTip(tooltip_text)
+        self._clips = clips
+        self.table.setUpdatesEnabled(False)
+        self.table.blockSignals(True)
+        try:
+            self.table.setRowCount(len(clips))
+            for row, clip in enumerate(clips):
+                self.table.setItem(row, 0, QTableWidgetItem(clip.title))
+                self.table.setItem(row, 1, QTableWidgetItem(format_ms(clip.start_ms)))
+                self.table.setItem(row, 2, QTableWidgetItem(format_ms(clip.end_ms)))
+                self.table.setItem(row, 3, QTableWidgetItem(format_ms(clip.duration_ms)))
+                self.table.setItem(row, 4, QTableWidgetItem(clip.status))
+                self.table.setItem(row, 5, QTableWidgetItem(clip.notes))
+                self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole, clip.id)
 
-            if clip.status == "rejected":
+                tooltip_text = clip.notes or clip.title
                 for col in range(6):
                     item = self.table.item(row, col)
                     if item:
-                        item.setForeground(QBrush(QColor("#f38ba8")))
-            elif clip.status == "approved":
-                for col in range(6):
-                    item = self.table.item(row, col)
-                    if item:
-                        item.setForeground(QBrush(QColor("#a6e3a1")))
+                        item.setToolTip(tooltip_text)
+
+                if clip.status == "rejected":
+                    for col in range(6):
+                        item = self.table.item(row, col)
+                        if item:
+                            item.setForeground(QBrush(QColor("#f38ba8")))
+                elif clip.status == "approved":
+                    for col in range(6):
+                        item = self.table.item(row, col)
+                        if item:
+                            item.setForeground(QBrush(QColor("#a6e3a1")))
+        finally:
+            self.table.blockSignals(False)
+            self.table.setUpdatesEnabled(True)
 
     def selected_clip_ids(self) -> list[str]:
         ids = []
@@ -304,8 +301,15 @@ class ClipsPanel(QWidget):
         self.btn_delete.setText(f"Usuń{suffix}")
         self.btn_approve.setText(f"Zatwierdź{suffix}")
         self.btn_reject.setText(f"Odrzuć{suffix}")
-        self.btn_export_fast.setText(f"Eksport szybki (copy){suffix}")
+        self.btn_export_fast.setText(f"Eksport szybki{suffix}")
         self.btn_export_accurate.setText(f"Eksport dokładny{suffix}")
+
+        self.btn_update_bounds.setEnabled(n == 1)
+
+    def _on_update_bounds_clicked(self) -> None:
+        ids = self.selected_clip_ids()
+        if len(ids) == 1:
+            self.update_clip_bounds_requested.emit(ids[0])
 
     def _on_add_clicked(self) -> None:
         title = self.title_input.text().strip() or "Nowy klip"
@@ -345,6 +349,11 @@ class ClipsPanel(QWidget):
         n = len(ids)
         suffix = f" ({n})" if n > 1 else ""
 
+        if len(ids) == 1:
+            act_preview_pub = menu.addAction("Publikuj na Twitch (Preview)")
+            act_preview_pub.triggered.connect(lambda: self.preview_publish_requested.emit(ids[0]))
+            menu.addSeparator()
+
         act_play = menu.addAction(f"Odtwórz w pętli{suffix}")
         act_dl_video = menu.addAction(f"Pobierz fragment wideo (.mp4){suffix}")
         act_dl_audio = menu.addAction(f"Pobierz ścieżkę audio (.mp3){suffix}")
@@ -352,7 +361,7 @@ class ClipsPanel(QWidget):
         act_approve = menu.addAction(f"Zatwierdź{suffix}")
         act_reject = menu.addAction(f"Odrzuć{suffix}")
         menu.addSeparator()
-        act_export_fast = menu.addAction(f"Eksport szybki (copy){suffix}")
+        act_export_fast = menu.addAction(f"Eksport szybki{suffix}")
         act_export_acc = menu.addAction(f"Eksport dokładny{suffix}")
         menu.addSeparator()
         act_delete = menu.addAction(f"Usuń{suffix}")
@@ -392,21 +401,4 @@ class ClipsPanel(QWidget):
             for cid in ids:
                 self.delete_clip_requested.emit(cid)
 
-    def set_batch_progress(
-        self, visible: bool, current: int = 0, total: int = 0, text: str = ""
-    ) -> None:
-        self.batch_progress_widget.setVisible(visible)
-        self.btn_analyze_selected.setEnabled(not visible)
-        self.btn_analyze_all.setEnabled(not visible)
-        self.btn_analyze_ai.setEnabled(not visible)
-        if visible:
-            if total > 0:
-                self.batch_progress.setRange(0, total)
-                self.batch_progress.setValue(min(total, max(0, current)))
-            else:
-                self.batch_progress.setRange(0, 0)
-            if text:
-                self.batch_progress.setFormat(text)
-        else:
-            self.batch_progress.setRange(0, 100)
-            self.batch_progress.setValue(0)
+
