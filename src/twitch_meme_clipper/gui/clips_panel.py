@@ -369,6 +369,15 @@ class ClipsPanel(QWidget):
             lines.append(f"Notatka: {clip.notes}")
         if clip.transcript and clip.transcript.text:
             lines.append(f"Transkrypt: {clip.transcript.text[:300]}")
+        if clip.publication and clip.publication.status != "none":
+            pub_txt = f"Publikacja Twitch ({clip.publication.status})"
+            if clip.publication.url:
+                pub_txt += f": {clip.publication.url}"
+            if clip.publication.edit_url:
+                pub_txt += f" | Edycja: {clip.publication.edit_url}"
+            if clip.publication.error:
+                pub_txt += f" | Błąd: {clip.publication.error}"
+            lines.append(pub_txt)
         self.details_view.setPlainText("\n".join(lines))
 
     def _find_clip(self, clip_id: str) -> ClipSegment | None:
@@ -438,7 +447,7 @@ class ClipsPanel(QWidget):
         suffix = f" ({n})" if n > 1 else ""
 
         if len(ids) == 1:
-            act_preview_pub = menu.addAction("Publikuj na Twitch (Preview)")
+            act_preview_pub = menu.addAction("Publikuj na Twitch...")
             act_preview_pub.triggered.connect(lambda: self.preview_publish_requested.emit(ids[0]))
             menu.addSeparator()
 

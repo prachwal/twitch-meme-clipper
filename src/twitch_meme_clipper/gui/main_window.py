@@ -37,6 +37,7 @@ from twitch_meme_clipper.gui.clip_download_worker import (
 from twitch_meme_clipper.gui.clips_panel import ClipsPanel
 from twitch_meme_clipper.gui.error_handler import CentralErrorHandler
 from twitch_meme_clipper.gui.export_worker import ExportJob, ExportWorker
+from twitch_meme_clipper.gui.media_probe_worker import MediaProbeWorker
 from twitch_meme_clipper.gui.playback_controls import PlaybackControlsWidget
 from twitch_meme_clipper.gui.player_widget import PlayerWidget
 from twitch_meme_clipper.gui.setup_panel import SetupPanel
@@ -46,9 +47,9 @@ from twitch_meme_clipper.gui.splash import (
     create_startup_splash,
     resolve_doc_path,
 )
+from twitch_meme_clipper.gui.twitch_publish_worker import TwitchPublishWorker
 from twitch_meme_clipper.gui.twitch_vod_dialog import TwitchVodDialog
 from twitch_meme_clipper.gui.twitch_vod_worker import TwitchDownloadWorker
-from twitch_meme_clipper.media.ffprobe import probe_media
 from twitch_meme_clipper.models import (
     ClipProject,
     ClipSegment,
@@ -382,15 +383,59 @@ class MainWindow(QMainWindow):
     ) -> None:
         logger.info("Loading media: %s (preview=%s, cached=%s)", path, is_clip_preview, cached_info is not None)
         if cached_info is not None and cached_info.path == str(path):
-            info = cached_info
-        else:
-            try:
-                info = probe_media(path)
-            except Exception as exc:
-                logger.exception("Failed to probe media %s", path)
-                self.error_handler.report("Błąd ffprobe", exc)
-                return
+            self._apply_loaded_media(path, cached_info, is_clip_preview)
+            return
 
+        # Apply immediately with extension-based guess so GUI never freezes on ffprobe
+        video_exts = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts"}
+        guess_video = path.suffix.lower() in video_exts
+        placeholder_info = MediaInfo(
+            path=str(path),
+            duration_ms=0,
+            has_video=guess_video,
+            has_audio=True,
+        )
+        self._apply_loaded_media(path, placeholder_info, is_clip_preview)
+
+        probe_task_id = f"probe_{uuid.uuid4().hex[:6]}"
+        worker = MediaProbeWorker(path, parent=self)
+        self._tasks[probe_task_id] = (worker, worker.requestInterruption)
+        self.active_tasks_panel.add_task(
+            probe_task_id,
+            f"Analiza pliku ({path.name})",
+            total=0,
+            cancellable=False,
+            detail="ffprobe w tle...",
+        )
+
+        def on_probed(info: MediaInfo) -> None:
+            self.active_tasks_panel.finish_task(probe_task_id)
+            self._tasks.pop(probe_task_id, None)
+            if is_clip_preview and self._previewing_clip_path != path:
+                return
+            if not is_clip_preview and self.current_media_path != path:
+                return
+            self._apply_loaded_media(path, info, is_clip_preview, reload_player=False)
+            if not is_clip_preview:
+                self._autosave_project()
+
+        def on_probe_err(msg: str) -> None:
+            self.active_tasks_panel.finish_task(probe_task_id)
+            self._tasks.pop(probe_task_id, None)
+            self.error_handler.report("Błąd ffprobe", msg, show_dialog=False)
+
+        worker.probed.connect(on_probed)
+        worker.error.connect(on_probe_err)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _apply_loaded_media(
+        self,
+        path: Path,
+        info: MediaInfo,
+        is_clip_preview: bool,
+        reload_player: bool = True,
+    ) -> None:
         if is_clip_preview:
             self._previewing_clip_path = path
             self.btn_back_to_vod.setVisible(True)
@@ -401,7 +446,8 @@ class MainWindow(QMainWindow):
             self.btn_back_to_vod.setVisible(False)
 
         self.player_widget.set_media_mode(info.has_video, path.name)
-        self.player_widget.load_file(path)
+        if reload_player:
+            self.player_widget.load_file(path)
 
         dur = info.duration_ms or 60000
         self.controls.set_duration_ms(dur)
@@ -733,25 +779,117 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Klip niezatwierdzony",
-                f"Klip '{clip.title}' nie ma statusu 'approved'. Zatwierdź go przed podglądem publikacji.",
+                f"Klip '{clip.title}' nie ma statusu 'approved'. Zatwierdź go przed publikacją na Twitch.",
+            )
+            return
+
+        if self.current_project is None or not self.current_project.vod_id:
+            QMessageBox.warning(
+                self,
+                "Brak VOD ID",
+                "Ten projekt nie ma przypisanego VOD ID z Twitcha.",
             )
             return
 
         vod_duration_ms = self.media_info.duration_ms if self.media_info else None
         q_bounds = quantize_clip_bounds(clip.start_ms, clip.end_ms, vod_duration_ms, clip.punchline_ms)
-        vod_id = self.current_project.vod_id if self.current_project else "N/A"
+        cfg = self.setup_panel.get_settings()
+        client_id = cfg.get("twitch_client_id", "")
+        access_token = cfg.get("twitch_access_token", "")
+        refresh_token = cfg.get("twitch_refresh_token", "")
+        editor_id = cfg.get("twitch_user_id", "") or "editor"
+        broadcaster_id = (
+            self.current_project.broadcaster_id
+            or (cfg.get("twitch_allowed_channels") or [""])[0]
+            or editor_id
+        )
 
         msg = (
-            f"Twitch Helix Publication Preview for klip: {clip.title}\n\n"
-            f"• VOD ID: {vod_id}\n"
+            f"Publikacja klipu na Twitch: {clip.title}\n\n"
+            f"• VOD ID: {self.current_project.vod_id}\n"
+            f"• Broadcaster ID: {broadcaster_id}\n"
             f"• VOD Offset (end_sec): {q_bounds.end_sec}s\n"
-            f"• Duration: {q_bounds.duration_s}s\n"
-            f"• Effective Range: {q_bounds.effective_start_ms}ms – {q_bounds.effective_end_ms}ms\n"
-            f"• Needs Review: {q_bounds.needs_review}\n"
-            f"• Approved Content Hash: {clip.human_review.approved_content_hash}\n\n"
-            f"Note: Actual POST /helix/videos/clips runs via `memeclip publish --confirm` or MCP `publish_approved` once `TWITCH_CLIENT_ID` & OAuth token are configured."
+            f"• Czas trwania: {q_bounds.duration_s}s\n"
+            f"• Zakres efektywny: {q_bounds.effective_start_ms}ms – {q_bounds.effective_end_ms}ms\n"
+            f"• Wymaga przeglądu przesunięcia: {q_bounds.needs_review}\n"
         )
-        QMessageBox.information(self, "Twitch Helix Publication Preview", msg)
+        if q_bounds.reason:
+            msg += f"• Uwaga: {q_bounds.reason}\n"
+
+        if not client_id or not access_token:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setWindowTitle("Publikacja na Twitch — Wymagane logowanie")
+            box.setText(
+                msg
+                + "\nAby opublikować klip bezpośrednio z GUI, skonfiguruj Twitch Client ID i zaloguj się przez OAuth PKCE w zakładce Setup."
+            )
+            btn_setup = box.addButton("Otwórz Setup (Twitch OAuth)", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Zamknij", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() == btn_setup:
+                self.open_setup_tab()
+            return
+
+        confirm_box = QMessageBox(self)
+        confirm_box.setIcon(QMessageBox.Icon.Question)
+        confirm_box.setWindowTitle("Potwierdź publikację na Twitch")
+        confirm_box.setText(msg + "\nCzy utworzyć natywny klip na Twitch teraz?")
+        btn_pub = confirm_box.addButton("Publikuj na Twitch teraz", QMessageBox.ButtonRole.AcceptRole)
+        confirm_box.addButton("Anuluj", QMessageBox.ButtonRole.RejectRole)
+        confirm_box.exec()
+        if confirm_box.clickedButton() != btn_pub:
+            return
+
+        pub_task_id = f"pub_{uuid.uuid4().hex[:6]}"
+        worker = TwitchPublishWorker(
+            project=self.current_project,
+            clip=clip,
+            broadcaster_id=broadcaster_id,
+            editor_id=editor_id,
+            client_id=client_id,
+            access_token=access_token,
+            refresh_token=refresh_token or None,
+            allowed_channels=cfg.get("twitch_allowed_channels") or None,
+            dry_run=False,
+            confirm=True,
+            parent=self,
+        )
+        self._tasks[pub_task_id] = (worker, worker.requestInterruption)
+        self.active_tasks_panel.add_task(
+            pub_task_id,
+            f"Publikacja Twitch ({clip.title})",
+            total=0,
+            cancellable=False,
+            detail="POST /helix/videos/clips...",
+        )
+
+        def on_published(cid: str, rec) -> None:
+            self.active_tasks_panel.finish_task(pub_task_id)
+            self._tasks.pop(pub_task_id, None)
+            target = self._find_clip(cid)
+            if target is not None:
+                target.publication = rec
+                self.clips_panel.show_clip_details(target)
+                self._autosave_project()
+            if rec.url:
+                QMessageBox.information(
+                    self,
+                    "Klip opublikowany na Twitch",
+                    f"Status: {rec.status}\nURL: {rec.url}\nEdycja: {rec.edit_url or '-'}",
+                )
+            else:
+                self.statusBar().showMessage(f"Publikacja Twitch: status={rec.status}", 6000)
+
+        def on_pub_err(err_msg: str) -> None:
+            self.active_tasks_panel.finish_task(pub_task_id)
+            self._tasks.pop(pub_task_id, None)
+            self.error_handler.report("Błąd publikacji na Twitch", err_msg)
+
+        worker.published.connect(on_published)
+        worker.error.connect(on_pub_err)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def on_duration_changed(self, duration_ms: int) -> None:
         if duration_ms > 0:

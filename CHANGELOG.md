@@ -3,6 +3,19 @@
 Wszystkie istotne zmiany w projekcie **Twitch Meme Clipper** są dokumentowane w tym pliku.
 Format oparty o [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/) i [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-23
+
+### Dodane
+- **#11 — Natywna publikacja Twitch OAuth (PKCE) w GUI**:
+  - Okno logowania `TwitchOAuthDialog` (PKCE S256 z lokalnym callbackiem HTTP oraz trybem ręcznego kodu) w zakładce *Setup*.
+  - Asynchroniczny worker `TwitchPublishWorker` powiązany z `ActiveTasksPanel` oraz akcja `Publikuj na Twitch...` w menu kontekstowym klipów.
+  - Zapisywanie i wyświetlanie statusu publikacji oraz linków (`url`, `edit_url`) w szczegółach klipu.
+- **#12 — Asynchroniczne `ffprobe` (`MediaProbeWorker`)**:
+  - Pierwsze otwarcie pliku wideo/audio bez `cached_info` uruchamia `MediaProbeWorker` w wątku tła zamiast blokować główny wątek GUI.
+- **#13 — Bezpieczne przechowywanie sekretów w OS Keyring**:
+  - Moduł `storage/secret_store.py` oparty o `keyring` (Windows Credential Locker) dla klucza OpenRouter API oraz tokenów Twitch OAuth.
+  - Automatyczna migracja istniejących sekretów z `QSettings` do OS Keyring z usunięciem wpisów jawnych z `QSettings`.
+
 ## [0.1.0] - 2026-12-23
 
 ### Dodane
