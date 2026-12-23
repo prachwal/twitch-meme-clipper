@@ -347,14 +347,22 @@ class MainWindow(QMainWindow):
         if path_str:
             self.load_media(Path(path_str))
 
-    def load_media(self, path: Path, is_clip_preview: bool = False) -> None:
-        logger.info("Loading media: %s (preview=%s)", path, is_clip_preview)
-        try:
-            info = probe_media(path)
-        except Exception as exc:
-            logger.exception("Failed to probe media %s", path)
-            self.error_handler.report("Błąd ffprobe", exc)
-            return
+    def load_media(
+        self,
+        path: Path,
+        is_clip_preview: bool = False,
+        cached_info: MediaInfo | None = None,
+    ) -> None:
+        logger.info("Loading media: %s (preview=%s, cached=%s)", path, is_clip_preview, cached_info is not None)
+        if cached_info is not None and cached_info.path == str(path):
+            info = cached_info
+        else:
+            try:
+                info = probe_media(path)
+            except Exception as exc:
+                logger.exception("Failed to probe media %s", path)
+                self.error_handler.report("Błąd ffprobe", exc)
+                return
 
         if is_clip_preview:
             self._previewing_clip_path = path
@@ -419,7 +427,12 @@ class MainWindow(QMainWindow):
             req = dlg.download_request()
             if req:
                 proj_path = req["project_path"]
-                self.load_project_file(proj_path)
+                is_already_open = (
+                    self.project_path is not None
+                    and self.project_path.resolve() == proj_path.resolve()
+                )
+                if not is_already_open:
+                    self.load_project_file(proj_path)
                 if req.get("download_chat") or req.get("download_audio") or req.get("download_video"):
                     self._start_vod_download(req)
 
@@ -450,7 +463,9 @@ class MainWindow(QMainWindow):
         )
 
         def on_prog(pct: int, msg: str) -> None:
-            self.active_tasks_panel.update_task(task_id, progress=pct, detail=msg)
+            self.active_tasks_panel.update_task(
+                task_id, max(pct, 0), 100, detail=msg, percent=pct
+            )
 
         def on_finished(results: dict) -> None:
             if task_id in self._tasks:
@@ -523,7 +538,11 @@ class MainWindow(QMainWindow):
 
         media_candidate = project.source_media_path or project.video_path or project.audio_path
         if media_candidate and Path(media_candidate).exists():
-            self.load_media(Path(media_candidate), is_clip_preview=False)
+            self.load_media(
+                Path(media_candidate),
+                is_clip_preview=False,
+                cached_info=project.media_info,
+            )
         else:
             self.current_media_path = None
             self.player_widget.set_media_mode(False, f"VOD {project.vod_id or ''}")

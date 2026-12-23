@@ -46,15 +46,20 @@ class TwitchVodDialog(QDialog):
         layout = QVBoxLayout(self)
 
         is_update = existing_project_path is not None
-        if is_update:
+        has_existing_chat = False
+        has_existing_audio = False
+        has_existing_video = False
+        if is_update and existing_project_path is not None:
             self.setWindowTitle("Pobierz / uzupełnij zasoby projektu")
-            # Try loading project to prefill vod_url if available
             try:
                 proj = load_project(existing_project_path)
                 if proj.vod_url and not initial_vod_url:
                     initial_vod_url = proj.vod_url
                 elif proj.vod_id and not initial_vod_url:
                     initial_vod_url = proj.vod_id
+                has_existing_chat = bool(proj.chat_path and Path(proj.chat_path).exists())
+                has_existing_audio = bool(proj.audio_path and Path(proj.audio_path).exists())
+                has_existing_video = bool(proj.video_path and Path(proj.video_path).exists())
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Failed reading existing project: %s", exc)
         else:
@@ -91,15 +96,15 @@ class TwitchVodDialog(QDialog):
         grid.addWidget(self.browse_dir_btn, 1, 2)
 
         self.chk_chat = QCheckBox("Pobierz czat (chat.json)")
-        self.chk_chat.setChecked(True)
+        self.chk_chat.setChecked(not has_existing_chat if is_update else True)
         grid.addWidget(self.chk_chat, 2, 1, 1, 2)
 
         self.chk_audio = QCheckBox("Pobierz audio (audio.m4a)")
-        self.chk_audio.setChecked(True)
+        self.chk_audio.setChecked(not has_existing_audio if is_update else True)
         grid.addWidget(self.chk_audio, 3, 1, 1, 2)
 
         self.chk_video = QCheckBox("Pobierz wideo (video.mp4)")
-        self.chk_video.setChecked(False)
+        self.chk_video.setChecked((not has_existing_video) if is_update else False)
         grid.addWidget(self.chk_video, 4, 1, 1, 2)
 
         grid.addWidget(QLabel("TwitchDownloaderCLI:"), 5, 0)
