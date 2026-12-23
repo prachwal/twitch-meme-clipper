@@ -172,6 +172,12 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         outer_layout.addWidget(splitter, stretch=1)
 
+        # Left-most: ProjectsPanel
+        from twitch_meme_clipper.gui.projects_panel import ProjectsPanel
+        self.projects_panel = ProjectsPanel(self)
+        self.projects_panel.project_selected.connect(lambda p: self.load_project_file(Path(p)))
+        splitter.addWidget(self.projects_panel)
+
         # Left side: vertical splitter (top = player + controls, bottom = synchronized chat)
         left_splitter = QSplitter(Qt.Orientation.Vertical, self)
 
@@ -208,16 +214,16 @@ class MainWindow(QMainWindow):
         self.right_tab_widget.addTab(self.ai_panel, "OpenRouter AI")
         self.right_tab_widget.addTab(self.setup_panel, "Setup")
         splitter.addWidget(self.right_tab_widget)
-        splitter.setSizes([720, 480])
+        splitter.setSizes([220, 620, 460])
 
         # Global TaskProgressWidget at bottom
         self.task_progress = TaskProgressWidget(self)
         self.task_progress.cancel_requested.connect(self.cancel_active_task)
         outer_layout.addWidget(self.task_progress)
 
-        # Sync initial settings
         self.ai_panel.apply_settings(self.setup_panel.get_settings())
         self.setup_panel.settings_saved.connect(self.on_setup_saved)
+        self.refresh_projects_list()
 
         # Playback & player connections
         self.controls.play_toggled.connect(self.player_widget.toggle_play)
@@ -312,6 +318,7 @@ class MainWindow(QMainWindow):
     def on_setup_saved(self, cfg: dict) -> None:
         self.ai_panel.apply_settings(cfg)
         self.statusBar().showMessage("Zapisano konfigurację", 4000)
+        self.refresh_projects_list()
 
     # --- Media & Project Loading / Saving ---
 
@@ -372,6 +379,13 @@ class MainWindow(QMainWindow):
         )
         self._run_twitch_vod_dialog(initial_url)
 
+    def refresh_projects_list(self) -> int:
+        projects_dir_str = self.setup_panel.get_settings().get(
+            "default_projects_dir", str(Path.cwd() / "projects")
+        )
+        projects_dir = Path(projects_dir_str)
+        return self.projects_panel.refresh(projects_dir, self.project_path)
+
     def _run_twitch_vod_dialog(self, initial_url: str) -> None:
         logger.info("Opening Twitch VOD dialog (initial_url=%s)", initial_url)
         dlg = TwitchVodDialog(self, initial_vod_url=initial_url)
@@ -380,6 +394,7 @@ class MainWindow(QMainWindow):
             if res:
                 _proj, proj_path = res
                 self.load_project_file(proj_path)
+                self.refresh_projects_list()
 
     def load_project_dialog(self) -> None:
         start_dir = self.setup_panel.get_settings().get(
@@ -426,12 +441,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"Wczytano projekt: {proj_path.name} ({len(self.clips)} klipów)", 5000
             )
+        self.refresh_projects_list()
 
     def save_project_dialog(self) -> None:
+        proj_dir = self.setup_panel.get_settings().get(
+            "default_projects_dir", str(Path.cwd() / "projects")
+        )
         default_path = (
             str(self.project_path)
             if self.project_path
-            else str(Path.cwd() / "projects" / "project.clipproj.json")
+            else str(Path(proj_dir) / "project.clipproj.json")
         )
         path_str, _ = QFileDialog.getSaveFileName(
             self,
@@ -462,6 +481,7 @@ class MainWindow(QMainWindow):
         try:
             save_project(self.current_project, self.project_path)
             self.statusBar().showMessage(f"Zapisano projekt: {self.project_path.name}", 4000)
+            self.refresh_projects_list()
         except Exception as exc:
             logger.exception("Failed to save project %s", self.project_path)
             self.error_handler.report("Błąd projektu", exc)

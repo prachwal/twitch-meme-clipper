@@ -1,0 +1,138 @@
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QGroupBox,
+    QHBoxLayout,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from twitch_meme_clipper.gui.playback_controls import format_hms
+from twitch_meme_clipper.models import ClipProject
+from twitch_meme_clipper.storage.project_io import load_project
+
+logger = logging.getLogger(__name__)
+
+
+def build_project_tooltip(proj: ClipProject, proj_path: Path) -> str:
+    dur = 0
+    if proj.media_info and proj.media_info.duration_ms:
+        dur = proj.media_info.duration_ms
+    elif proj.vod_duration_ms:
+        dur = proj.vod_duration_ms
+
+    approved = sum(1 for c in proj.clips if c.status == "approved")
+    exported = sum(1 for c in proj.clips if c.status == "exported")
+
+    if proj.media_info and proj.media_info.has_video:
+        w = proj.media_info.width
+        h = proj.media_info.height
+        fps = proj.media_info.fps
+        video_str = f"{w}x{h} @ {fps:.1f} fps" if w and h and fps else "Wideo Dostępne"
+    elif proj.media_info and proj.media_info.has_audio and not proj.media_info.has_video:
+        video_str = "Tylko audio"
+    else:
+        video_str = "Brak mediów"
+
+    chat_str = "Dostępny" if proj.chat_path and Path(proj.chat_path).exists() else "Brak"
+    header = f"VOD {proj.vod_id}" if proj.vod_id else proj_path.parent.name
+
+    lines = [
+        f"<b>{header}</b>",
+        f"<b>URL:</b> {proj.vod_url or '-'}",
+        f"<b>Broadcaster ID:</b> {proj.broadcaster_id or '-'}",
+        f"<b>Czas trwania:</b> {format_hms(dur) if dur else 'nieznany'}",
+        f"<b>Wideo:</b> {video_str}",
+        f"<b>Klipy:</b> {len(proj.clips)} (zatwierdzone: {approved}, wyeksportowane: {exported})",
+        f"<b>Czat:</b> {chat_str}",
+        f"<b>Plik:</b> {proj_path!s}"
+    ]
+    return "<br>".join(lines)
+
+
+class ProjectsPanel(QWidget):
+    project_selected = Signal(str)  # project_path_str
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+
+        group = QGroupBox("Projekty VOD", self)
+        group_layout = QVBoxLayout(group)
+
+        top_row = QHBoxLayout()
+        self.btn_refresh = QPushButton("Odśwież", self)
+        top_row.addWidget(self.btn_refresh)
+        group_layout.addLayout(top_row)
+
+        self.list_widget = QListWidget(self)
+        self.list_widget.setAlternatingRowColors(True)
+        self.list_widget.setMinimumWidth(190)
+        self.list_widget.setMaximumWidth(280)
+        group_layout.addWidget(self.list_widget)
+
+        layout.addWidget(group)
+
+        # Connections
+        self.btn_refresh.clicked.connect(self._on_refresh_clicked)
+        self.list_widget.itemDoubleClicked.connect(self._on_item_activated)
+        self.list_widget.itemActivated.connect(self._on_item_activated)
+        self.list_widget.itemClicked.connect(self._on_item_clicked)
+
+        self._projects_dir: Path | None = None
+        self._active_path: Path | None = None
+
+    def _on_refresh_clicked(self) -> None:
+        if self._projects_dir:
+            self.refresh(self._projects_dir, self._active_path)
+
+    def _on_item_activated(self, item: QListWidgetItem) -> None:
+        path_str = item.data(Qt.ItemDataRole.UserRole)
+        if path_str:
+            self.project_selected.emit(path_str)
+
+    def _on_item_clicked(self, item: QListWidgetItem) -> None:
+        path_str = item.data(Qt.ItemDataRole.UserRole)
+        if path_str:
+            self.project_selected.emit(path_str)
+
+    def refresh(self, projects_dir: Path, active_project_path: Path | None = None) -> int:
+        self._projects_dir = projects_dir
+        self._active_path = active_project_path
+        self.list_widget.clear()
+
+        if not projects_dir.exists() or not projects_dir.is_dir():
+            return 0
+
+        count = 0
+        resolved_active = active_project_path.resolve() if active_project_path else None
+
+        for p in sorted(projects_dir.rglob("*.clipproj.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+            try:
+                proj = load_project(p)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to load project %s: %s", p, exc)
+                continue
+
+            vod_label = proj.vod_id if proj.vod_id else p.parent.name
+            approved = sum(1 for c in proj.clips if c.status == "approved")
+            display_text = f"VOD {vod_label} ({len(proj.clips)} klipów, zatw: {approved})"
+            
+            item = QListWidgetItem(display_text, self.list_widget)
+            item.setData(Qt.ItemDataRole.UserRole, str(p.resolve()))
+            item.setToolTip(build_project_tooltip(proj, p))
+
+            if resolved_active and p.resolve() == resolved_active:
+                item.setSelected(True)
+                self.list_widget.setCurrentItem(item)
+
+            count += 1
+
+        return count

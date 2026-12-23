@@ -140,29 +140,50 @@ class ClipsPanel(QWidget):
 
         # Group 2: Eksport klipów & AI analysis & status buttons
         group_export = QGroupBox("Akcje i eksport", self)
-        group_export_layout = QHBoxLayout(group_export)
+        group_export_layout = QVBoxLayout(group_export)
 
-        self.btn_delete = QPushButton("Usuń")
+        row1_layout = QHBoxLayout()
+        row2_layout = QHBoxLayout()
+
         self.btn_approve = QPushButton("Zatwierdź")
         self.btn_reject = QPushButton("Odrzuć")
-        self.btn_analyze_ai = QPushButton("Oceń zaznaczony przez AI")
-        self.btn_analyze_selected = QPushButton("Oceń zaznaczone AI")
-        self.btn_analyze_all = QPushButton("Oceń wszystkie AI")
-        self.btn_export_fast = QPushButton("Eksport szybki (copy)")
+        self.btn_prune_rejected = QPushButton("Odsiej")
+        self.btn_delete = QPushButton("Usuń")
+        self.btn_analyze_selected = QPushButton("Oceń AI (wybrane)")
+        self.btn_analyze_all = QPushButton("Oceń AI (wszystkie)")
+
+        self.btn_export_fast = QPushButton("Eksport szybki")
         self.btn_export_accurate = QPushButton("Eksport dokładny")
         self.btn_export_all = QPushButton("Eksportuj wszystkie")
-        self.btn_prune_rejected = QPushButton("Odsiej odrzucone")
 
-        group_export_layout.addWidget(self.btn_delete)
-        group_export_layout.addWidget(self.btn_approve)
-        group_export_layout.addWidget(self.btn_reject)
-        group_export_layout.addWidget(self.btn_analyze_ai)
-        group_export_layout.addWidget(self.btn_analyze_selected)
-        group_export_layout.addWidget(self.btn_analyze_all)
-        group_export_layout.addWidget(self.btn_export_fast)
-        group_export_layout.addWidget(self.btn_export_accurate)
-        group_export_layout.addWidget(self.btn_export_all)
-        group_export_layout.addWidget(self.btn_prune_rejected)
+        # Alias for backward compatibility if inspected/called
+        self.btn_analyze_ai = self.btn_analyze_selected
+
+        # Set helpful tooltips
+        self.btn_approve.setToolTip("Zatwierdź zaznaczone klipy (Ctrl+klik / Shift+klik pozwala zaznaczyć wiele klipów).")
+        self.btn_reject.setToolTip("Odrzuć zaznaczone klipy.")
+        self.btn_prune_rejected.setToolTip("Odsiej (usuń z listy) wszystkie odrzucone klipy.")
+        self.btn_delete.setToolTip("Usuń zaznaczone klipy z projektu.")
+        self.btn_analyze_selected.setToolTip("Uruchom ocenę AI dla zaznaczonych klipów.")
+        self.btn_analyze_all.setToolTip("Uruchom ocenę AI dla wszystkich klipów w projekcie.")
+
+        self.btn_export_fast.setToolTip("Szybki eksport (stream copy) bez ponownego kodowania (bardzo szybki).")
+        self.btn_export_accurate.setToolTip("Dokładny eksport z ponownym kodowaniem (re-encode, idealny przycięcie co do klatki).")
+        self.btn_export_all.setToolTip("Eksportuj wszystkie zatwierdzone klipy w projekcie.")
+
+        row1_layout.addWidget(self.btn_approve)
+        row1_layout.addWidget(self.btn_reject)
+        row1_layout.addWidget(self.btn_prune_rejected)
+        row1_layout.addWidget(self.btn_delete)
+        row1_layout.addWidget(self.btn_analyze_selected)
+        row1_layout.addWidget(self.btn_analyze_all)
+
+        row2_layout.addWidget(self.btn_export_fast)
+        row2_layout.addWidget(self.btn_export_accurate)
+        row2_layout.addWidget(self.btn_export_all)
+
+        group_export_layout.addLayout(row1_layout)
+        group_export_layout.addLayout(row2_layout)
 
         layout.addWidget(group_export)
 

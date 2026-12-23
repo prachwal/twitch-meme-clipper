@@ -132,7 +132,10 @@ class SetupPanel(QWidget):
             self.ffmpeg_edit.setText(path)
 
     def _browse_projects(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Wybierz domyślny katalog projektów")
+        current = self.projects_dir_edit.text().strip()
+        path = QFileDialog.getExistingDirectory(
+            self, "Wybierz domyślny katalog projektów", current
+        )
         if path:
             self.projects_dir_edit.setText(path)
 

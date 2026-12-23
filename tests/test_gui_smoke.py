@@ -302,3 +302,42 @@ def test_setup_panel_migration(qapp, tmp_path):
     from twitch_meme_clipper.ai.openrouter_client import DEFAULT_LLM_MODELS
     assert cfg["llm_model"] == DEFAULT_LLM_MODELS[0]
 
+
+def test_projects_panel(qapp, tmp_path):
+    from twitch_meme_clipper.gui.projects_panel import ProjectsPanel
+    from twitch_meme_clipper.models import ClipProject, MediaInfo
+    from twitch_meme_clipper.storage.project_io import save_project
+
+    vod_dir = tmp_path / "vod_777"
+    vod_dir.mkdir(parents=True, exist_ok=True)
+    proj_path = vod_dir / "project.clipproj.json"
+
+    proj = ClipProject(
+        vod_id="777",
+        vod_url="https://twitch.tv/videos/777",
+        broadcaster_id="12345",
+        media_info=MediaInfo(path="dummy.mp4", has_video=True, width=1920, height=1080, fps=60.0, duration_ms=60000),
+        clips=[]
+    )
+    save_project(proj, proj_path)
+
+    panel = ProjectsPanel()
+    count = panel.refresh(tmp_path)
+    assert count == 1
+    assert panel.list_widget.count() == 1
+
+    item = panel.list_widget.item(0)
+    tooltip = item.toolTip()
+    assert "777" in tooltip
+    assert "1920x1080" in tooltip
+    assert "Klipy:" in tooltip
+
+    emitted_paths = []
+    panel.project_selected.connect(lambda p: emitted_paths.append(p))
+
+    # Simulate click / activation
+    panel.list_widget.itemDoubleClicked.emit(item)
+    assert len(emitted_paths) == 1
+    assert emitted_paths[0] == str(proj_path.resolve())
+    panel.close()
+
