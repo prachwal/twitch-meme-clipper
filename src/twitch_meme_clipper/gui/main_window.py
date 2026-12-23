@@ -962,12 +962,8 @@ class MainWindow(QMainWindow):
 
         self.ai_panel.set_busy(True)
         self.ai_panel.set_progress(True, 1, total_steps, "Uruchamianie rozpoznawania audio...")
-        self.task_progress.start_task(
-            "Analiza AI (1 obiekt)",
-            total=total_steps,
-            cancellable=False,
-            detail="Uruchamianie...",
-        )
+        if self._active_ai_clip_id:
+            self.clips_panel.set_analyzing_clips({self._active_ai_clip_id}, {self._active_ai_clip_id: "AI..."})
 
         self.ai_worker = AiWorker(
             input_path=self.current_media_path,
@@ -988,7 +984,9 @@ class MainWindow(QMainWindow):
 
         def on_step(step: int, total: int, msg: str) -> None:
             self.ai_panel.set_progress(True, step, total, msg)
-            self.task_progress.update_progress(step, total, detail=msg)
+            if self._active_ai_clip_id:
+                stage_txt = f"AI {step}/{total}"
+                self.clips_panel.set_analyzing_clips({self._active_ai_clip_id}, {self._active_ai_clip_id: stage_txt})
             self.statusBar().showMessage(msg)
 
         def on_transcribed(transcript: TranscriptResult) -> None:
@@ -1008,14 +1006,16 @@ class MainWindow(QMainWindow):
         def on_done() -> None:
             self.ai_panel.set_busy(False)
             self.ai_panel.set_progress(False, message="Zakończono — transkrypcja i analiza gotowe.")
-            self.task_progress.finish_task()
+            if self._active_ai_clip_id:
+                self.clips_panel.set_analyzing_clips(set())
             self._active_worker = None
             self._active_ai_clip_id = None
 
         def on_err(err: str) -> None:
             self.ai_panel.set_busy(False)
             self.ai_panel.set_progress(False, message=f"Błąd: {err}")
-            self.task_progress.finish_task()
+            if self._active_ai_clip_id:
+                self.clips_panel.set_analyzing_clips(set())
             self._active_worker = None
             self._active_ai_clip_id = None
             self.error_handler.report("Błąd OpenRouter AI", err)
@@ -1058,17 +1058,10 @@ class MainWindow(QMainWindow):
         self._active_worker = worker
         self._active_cancel_fn = worker.cancel
 
-        self.task_progress.start_task(
-            f"Analiza AI ({len(targets)} obiektów)",
-            total=len(targets),
-            cancellable=True,
-            detail="Start analizy wsadowej...",
-        )
-        self.clips_panel.set_batch_progress(True, 0, len(targets), "Start...")
+        remaining_ids = {c.id for c in targets}
+        self.clips_panel.set_analyzing_clips(remaining_ids, {cid: "AI..." for cid in remaining_ids})
 
         def on_prog(cur: int, total: int, detail: str) -> None:
-            self.task_progress.update_progress(cur, total, detail=detail)
-            self.clips_panel.set_batch_progress(True, cur, total, f"{cur}/{total}: {detail}")
             self.statusBar().showMessage(f"Analiza AI {cur}/{total}: {detail}")
 
         ai_batch_errors: list[str] = []
@@ -1081,16 +1074,19 @@ class MainWindow(QMainWindow):
                 self.ai_panel.set_transcript(transcript)
                 self.ai_panel.set_analysis(analysis)
                 self._autosave_project()
+            remaining_ids.discard(cid)
+            self.clips_panel.set_analyzing_clips(remaining_ids, {c: "AI..." for c in remaining_ids})
 
         def on_clip_err(cid: str, msg: str) -> None:
             err_msg = f"Klip {cid}: {msg}"
             ai_batch_errors.append(err_msg)
             self.error_handler.report("Błąd OpenRouter AI", err_msg, show_dialog=False)
             self.statusBar().showMessage(f"Błąd AI dla {cid}: {msg}", 6000)
+            remaining_ids.discard(cid)
+            self.clips_panel.set_analyzing_clips(remaining_ids, {c: "AI..." for c in remaining_ids})
 
         def on_finished(ok: int, fail: int) -> None:
-            self.task_progress.finish_task()
-            self.clips_panel.set_batch_progress(False)
+            self.clips_panel.set_analyzing_clips(set())
             self._ai_batch_worker = None
             self._active_worker = None
             self._active_cancel_fn = None

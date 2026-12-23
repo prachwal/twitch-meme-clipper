@@ -85,7 +85,7 @@ def inspect(project: str = typer.Option(..., "--project", help="Project path")) 
     proj = load_project(Path(project))
     typer.echo(f"Project VOD: {proj.vod_id}, Clips: {len(proj.clips)}")
     for c in proj.clips:
-        typer.echo(f" - [{c.clip_id}] {c.title} ({c.start_ms}ms - {c.end_ms}ms) review: {c.human_review.status}")
+        typer.echo(f" - [{c.id}] {c.title} ({c.start_ms}ms - {c.end_ms}ms) review: {c.human_review.status}")
 
 @app.command("review")
 def review(
@@ -97,7 +97,7 @@ def review(
     p_path = Path(project)
     proj = load_project(p_path)
     for c in proj.clips:
-        if c.clip_id == clip_id:
+        if c.id == clip_id:
             c.human_review.status = "approved" if action == "approve" else "rejected"
             if action == "approve":
                 from twitch_meme_clipper.ai.openrouter_client import compute_approval_hash
@@ -115,7 +115,7 @@ def preview_publish(
     """Preview publication quantization."""
     proj = load_project(Path(project))
     for c in proj.clips:
-        if c.clip_id == clip_id:
+        if c.id == clip_id:
             q = quantize_clip_bounds(c.start_ms, c.end_ms, proj.media_info.duration_ms if proj.media_info else None, c.punchline_ms)
             typer.echo(json.dumps(q.model_dump(mode="json"), indent=2))
             return
@@ -136,7 +136,7 @@ def publish(
     proj = load_project(Path(project))
     target = None
     for c in proj.clips:
-        if c.clip_id == clip_id:
+        if c.id == clip_id:
             target = c
             break
     if not target:

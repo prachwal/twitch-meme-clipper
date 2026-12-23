@@ -418,7 +418,7 @@ def inspect_candidate(project_path: str, clip_id: str) -> dict[str, Any]:
     """Inspect a specific candidate clip."""
     project = load_project(_get_project_path(project_path))
     for c in project.clips:
-        if c.clip_id == clip_id:
+        if c.id == clip_id:
             return c.model_dump(mode="json")
     raise ValueError(f"Clip {clip_id} not found")
 
@@ -458,7 +458,7 @@ def reject_candidate(project_path: str, clip_id: str, reviewer: str = "user") ->
     p_path = _get_project_path(project_path)
     project = load_project(p_path)
     for c in project.clips:
-        if c.clip_id == clip_id:
+        if c.id == clip_id:
             c.human_review.status = "rejected"
             c.human_review.reviewed_by = reviewer
             save_project(project, p_path)
@@ -471,7 +471,7 @@ def preview_publication(project_path: str, clip_id: str) -> dict[str, Any]:
     """Preview publication bounds and quantization."""
     project = load_project(_get_project_path(project_path))
     for c in project.clips:
-        if c.clip_id == clip_id:
+        if c.id == clip_id:
             q = quantize_clip_bounds(c.start_ms, c.end_ms, project.media_info.duration_ms if project.media_info else None, c.punchline_ms)
             return q.model_dump(mode="json")
     raise ValueError(f"Clip {clip_id} not found")
@@ -493,7 +493,7 @@ def publish_approved(
     project = load_project(p_path)
     target_clip = None
     for c in project.clips:
-        if c.clip_id == clip_id:
+        if c.id == clip_id:
             target_clip = c
             break
     if not target_clip:

@@ -81,6 +81,22 @@ def test_clips_panel(qapp):
     panel.show_clip_details(clip1)
     assert "Important note here" in panel.details_view.toPlainText()
 
+
+def test_clips_panel_analyzing_spinner(qapp):
+    panel = ClipsPanel()
+    clip1 = ClipSegment(id="test1", title="Clip 1", start_ms=0, end_ms=5000, status="draft")
+    clip2 = ClipSegment(id="test2", title="Clip 2", start_ms=6000, end_ms=11000, status="approved")
+    panel.set_clips([clip1, clip2])
+
+    panel.set_analyzing_clips({clip1.id}, {clip1.id: "AI 2/3"})
+    assert panel._spin_timer.isActive() is True
+    panel._on_spin_tick()
+    assert panel.table.item(0, 4).text() == "AI 2/3"
+
+    panel.set_analyzing_clips(set())
+    assert not panel._spin_timer.isActive()
+    assert panel.table.item(0, 4).text() == clip1.status
+
     # Test ExtendedSelection and selected_clip_ids()
     panel.table.clearSelection()
     from PySide6.QtCore import QItemSelectionModel

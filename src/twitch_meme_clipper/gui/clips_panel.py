@@ -1,4 +1,5 @@
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QGroupBox,
@@ -34,6 +35,51 @@ def format_ms(ms: int) -> str:
         return f"{mins:02d}:{secs:02d}.{millis:03d}"
 
 
+def _make_circle_icon(color_hex: str, size: int = 14) -> QIcon:
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setBrush(QBrush(QColor(color_hex)))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(1, 1, size - 2, size - 2)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _make_pinwheel_icon(angle_deg: int, size: int = 16) -> QIcon:
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    
+    colors = ["#a6e3a1", "#f9e2af", "#f38ba8"]
+    cx, cy = size / 2.0, size / 2.0
+    radius = size / 2.0 - 1.0
+
+    painter.save()
+    painter.translate(cx, cy)
+    painter.rotate(angle_deg)
+    
+    for i, hex_c in enumerate(colors):
+        start_angle = i * 120
+        painter.setBrush(QBrush(QColor(hex_c)))
+        painter.setPen(Qt.PenStyle.NoPen)
+        # QPainter.drawPie takes angles in 1/16th of a degree
+        painter.drawPie(int(-radius), int(-radius), int(radius * 2), int(radius * 2), start_angle * 16, 120 * 16)
+        
+    painter.restore()
+
+    # Center dark dot
+    painter.setBrush(QBrush(QColor("#1e1e2e")))
+    painter.setPen(Qt.PenStyle.NoPen)
+    dot_r = 3
+    painter.drawEllipse(int(cx - dot_r), int(cy - dot_r), dot_r * 2, dot_r * 2)
+    
+    painter.end()
+    return QIcon(pixmap)
+
+
 class ClipsPanel(QWidget):
     add_clip_requested = Signal(str)  # title
     update_clip_bounds_requested = Signal(str)  # clip_id
@@ -62,6 +108,19 @@ class ClipsPanel(QWidget):
         self._clips: list[ClipSegment] = []
         self._current_in_ms: int = 0
         self._current_out_ms: int = 0
+        self._analyzing_ids: set[str] = set()
+        self._analyzing_stage: dict[str, str] = {}
+        self._spin_angle: int = 0
+        self._spin_timer = QTimer(self)
+        self._spin_timer.setInterval(80)
+        self._spin_timer.timeout.connect(self._on_spin_tick)
+
+        self._circle_icons = {
+            "approved": _make_circle_icon("#a6e3a1"),
+            "rejected": _make_circle_icon("#f38ba8"),
+            "draft": _make_circle_icon("#f9e2af"),
+            "exported": _make_circle_icon("#89b4fa"),
+        }
 
         layout = QVBoxLayout(self)
 
@@ -223,19 +282,48 @@ class ClipsPanel(QWidget):
         self._current_out_ms = out_ms
 
     def set_clips(self, clips: list[ClipSegment]) -> None:
+        self._clips = clips
+        self._refresh_status_icons()
+
+    def set_analyzing_clips(self, clip_ids: set[str], stage_map: dict[str, str] | None = None) -> None:
+        self._analyzing_ids = set(clip_ids)
+        self._analyzing_stage = dict(stage_map or {})
+        if self._analyzing_ids:
+            if not self._spin_timer.isActive():
+                self._spin_timer.start()
+        else:
+            if self._spin_timer.isActive():
+                self._spin_timer.stop()
+        self._refresh_status_icons()
+
+    def _on_spin_tick(self) -> None:
+        self._spin_angle = (self._spin_angle + 30) % 360
+        self._refresh_status_icons()
+
+    def _refresh_status_icons(self) -> None:
         from PySide6.QtGui import QBrush, QColor
 
-        self._clips = clips
         self.table.setUpdatesEnabled(False)
         self.table.blockSignals(True)
         try:
-            self.table.setRowCount(len(clips))
-            for row, clip in enumerate(clips):
+            self.table.setRowCount(len(self._clips))
+            for row, clip in enumerate(self._clips):
                 self.table.setItem(row, 0, QTableWidgetItem(clip.title))
                 self.table.setItem(row, 1, QTableWidgetItem(format_ms(clip.start_ms)))
                 self.table.setItem(row, 2, QTableWidgetItem(format_ms(clip.end_ms)))
                 self.table.setItem(row, 3, QTableWidgetItem(format_ms(clip.duration_ms)))
-                self.table.setItem(row, 4, QTableWidgetItem(clip.status))
+                
+                status_item = QTableWidgetItem(clip.status)
+                if clip.id in self._analyzing_ids:
+                    status_item.setIcon(_make_pinwheel_icon(self._spin_angle))
+                    stage_txt = self._analyzing_stage.get(clip.id, "AI...")
+                    status_item.setText(stage_txt)
+                else:
+                    icon = self._circle_icons.get(clip.status, self._circle_icons["draft"])
+                    status_item.setIcon(icon)
+                    status_item.setText(clip.status)
+
+                self.table.setItem(row, 4, status_item)
                 self.table.setItem(row, 5, QTableWidgetItem(clip.notes))
                 self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole, clip.id)
 
