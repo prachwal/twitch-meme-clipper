@@ -78,10 +78,3 @@ uv run memeclip-mcp
 | [[PY08] Trwały pipeline, cache, CLI oraz diagnostyka](https://github.com/prachwal/twitch-meme-clipper/issues/6) | Zamknięte | `pipeline/service.py` (`PipelineJob`, wznawianie, stany błędów), MCP stdio, `ActiveTasksPanel` |
 | [[PY09] Twitch OAuth oraz natywne tworzenie klipu z VOD](https://github.com/prachwal/twitch-meme-clipper/issues/7) | Otwarte (kod gotowy offline) | `auth/twitch_oauth.py` (PKCE S256) + `pipeline/publication.py` + testy mockowe; czeka na *live smoke test* |
 | [[PY10] Benchmark i testy akceptacyjne pełnego pipeline](https://github.com/prachwal/twitch-meme-clipper/issues/3) | Otwarte (E2E offline gotowe) | `tests/test_pipeline_e2e.py` + `docs/benchmark.md`; czeka na *gold-set* 5+ VOD i kalibrację |
-
-### Dalsze prace i zrealizowane rozszerzenia GUI / bezpieczeństwa
-
-- [x] [#11 — GUI: Pełna publikacja natywna Twitch OAuth (PKCE) bezpośrednio z okna aplikacji](https://github.com/prachwal/twitch-meme-clipper/issues/11) — logowanie PKCE w zakładce *Setup*, asynchroniczny `TwitchPublishWorker` w `ActiveTasksPanel` oraz wyświetlanie linku opublikowanego klipu w szczegółach
-- [x] [#12 — GUI: Przeniesienie ffprobe (`MediaProbeWorker`) do wątku tła przy pierwszym otwarciu pliku](https://github.com/prachwal/twitch-meme-clipper/issues/12) — brak zawieszania GUI podczas pierwszego skanowania wideo/audio
-- [x] [#13 — Bezpieczeństwo: Przechowywanie klucza OpenRouter API i tokenów Twitch w OS Keyring zamiast QSettings](https://github.com/prachwal/twitch-meme-clipper/issues/13) — `storage/secret_store.py` (`keyring`) z automatyczną migracją istniejących sekretów z `QSettings`
-- [x] [#14 — CI/CD & Release: Budowanie paczki Windows (`.exe`) przez PyInstaller/Nuitka i weryfikacja GitHub Actions](https://github.com/prachwal/twitch-meme-clipper/issues/14) — `packaging/twitch_meme_clipper.spec`, `scripts/build_release.ps1`, `.github/workflows/release.yml` (`.exe`, `.zip`, `SHA256SUMS.txt`)
