@@ -107,6 +107,7 @@ class SetupPanel(QWidget):
 
         self.status_label = QLabel("")
         layout.addWidget(self.status_label)
+        layout.addStretch(1)
 
         # Connections
         self.save_btn.clicked.connect(self.save_settings)

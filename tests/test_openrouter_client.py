@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -186,3 +188,38 @@ def test_analyze_transcript_false_alarm(monkeypatch):
     assert analysis.verdict == "reject"
     assert analysis.is_false_alarm is True
     assert "bot_command" in analysis.risk_flags
+
+
+def test_analyze_transcript_normalizes_skip_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    transcript = TranscriptResult(model="test", text="...", segments=[])
+    mock_llm_response = {
+        "choices": [
+            {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "verdict": "skip",
+                            "score": 15,
+                            "confidence": 0.8,
+                            "title": "Nuda",
+                            "explanation": "Brak mema",
+                        }
+                    )
+                }
+            }
+        ]
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=mock_llm_response)
+
+    client = OpenRouterClient(api_key="test-key")
+    orig_client_init = httpx.Client.__init__
+
+    def mock_client_init(self, *args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        orig_client_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "__init__", mock_client_init)
+    analysis = client.analyze_transcript(transcript)
+    assert analysis.verdict == "reject"

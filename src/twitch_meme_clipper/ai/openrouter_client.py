@@ -290,9 +290,27 @@ class OpenRouterClient:
             logger.exception("Failed to parse LLM JSON response: %s", content)
             raise RuntimeError(f"Failed to parse LLM JSON response: {e}")
 
+        raw_verdict = str(data.get("verdict", "review")).strip().lower()
+        verdict_map = {
+            "accept": "accept",
+            "approved": "accept",
+            "yes": "accept",
+            "keep": "accept",
+            "review": "review",
+            "maybe": "review",
+            "reject": "reject",
+            "rejected": "reject",
+            "skip": "reject",
+            "ignore": "reject",
+            "discard": "reject",
+            "false_alarm": "reject",
+            "no": "reject",
+        }
+        normalized_verdict = verdict_map.get(raw_verdict, "review")
+
         return MemeAnalysis(
             model=model,
-            verdict=data.get("verdict", "review"),
+            verdict=normalized_verdict,  # type: ignore[arg-type]
             score=data.get("score", 50),
             confidence=data.get("confidence", 0.5),
             category=data.get("category", "other"),
