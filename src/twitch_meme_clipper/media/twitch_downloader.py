@@ -168,7 +168,14 @@ def run_download_command(
     if on_output is None:
         try:
             proc = subprocess.run(
-                cmd, check=False, capture_output=True, text=True, timeout=timeout, shell=False
+                cmd,
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                shell=False,
             )
         except FileNotFoundError as e:
             logger.exception("FileNotFoundError while running download command: %s", cmd)
@@ -192,6 +199,8 @@ def run_download_command(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
             shell=False,
         )
