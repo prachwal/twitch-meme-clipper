@@ -56,6 +56,11 @@ class PlayerWidget(QWidget):
     def load_file(self, path: Path) -> None:
         self.player.setSource(QUrl.fromLocalFile(str(path)))
 
+    def clear_media(self) -> None:
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.set_media_mode(False, "")
+
     def play(self) -> None:
         self.player.play()
 

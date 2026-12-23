@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -57,6 +58,7 @@ def build_project_tooltip(proj: ClipProject, proj_path: Path) -> str:
 
 class ProjectsPanel(QWidget):
     project_selected = Signal(str)  # project_path_str
+    delete_project_requested = Signal(str)  # project_path_str
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -69,25 +71,66 @@ class ProjectsPanel(QWidget):
 
         top_row = QHBoxLayout()
         self.btn_refresh = QPushButton("Odśwież", self)
+        self.btn_delete = QPushButton("Usuń", self)
+        self.btn_delete.setEnabled(False)
+        self.btn_delete.setToolTip(
+            "Usuwa zaznaczony projekt (możesz usunąć sam plik projektu lub cały folder z plikami)."
+        )
         top_row.addWidget(self.btn_refresh)
+        top_row.addWidget(self.btn_delete)
         group_layout.addLayout(top_row)
 
         self.list_widget = QListWidget(self)
         self.list_widget.setAlternatingRowColors(True)
         self.list_widget.setMinimumWidth(190)
         self.list_widget.setMaximumWidth(280)
+        self.list_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list_widget.customContextMenuRequested.connect(self._on_context_menu)
         group_layout.addWidget(self.list_widget)
 
         layout.addWidget(group)
 
         # Connections
         self.btn_refresh.clicked.connect(self._on_refresh_clicked)
+        self.btn_delete.clicked.connect(self._on_delete_clicked)
+        self.list_widget.itemSelectionChanged.connect(self._on_selection_changed)
         self.list_widget.itemDoubleClicked.connect(self._on_item_activated)
         self.list_widget.itemActivated.connect(self._on_item_activated)
         self.list_widget.itemClicked.connect(self._on_item_clicked)
 
         self._projects_dir: Path | None = None
         self._active_path: Path | None = None
+
+    def _selected_project_path(self) -> str | None:
+        item = self.list_widget.currentItem()
+        if not item:
+            return None
+        return item.data(Qt.ItemDataRole.UserRole)
+
+    def _on_selection_changed(self) -> None:
+        self.btn_delete.setEnabled(self._selected_project_path() is not None)
+
+    def _on_delete_clicked(self) -> None:
+        path_str = self._selected_project_path()
+        if path_str:
+            self.delete_project_requested.emit(path_str)
+
+    def _on_context_menu(self, pos) -> None:
+        item = self.list_widget.itemAt(pos)
+        if not item:
+            return
+        self.list_widget.setCurrentItem(item)
+        path_str = item.data(Qt.ItemDataRole.UserRole)
+        if not path_str:
+            return
+        menu = QMenu(self)
+        act_load = menu.addAction("Wczytaj projekt")
+        act_delete = menu.addAction("Usuń projekt...")
+        chosen = menu.exec(self.list_widget.viewport().mapToGlobal(pos))
+        if chosen == act_load:
+            self.project_selected.emit(path_str)
+        elif chosen == act_delete:
+            self.delete_project_requested.emit(path_str)
 
     def _on_refresh_clicked(self) -> None:
         if self._projects_dir:
@@ -135,4 +178,5 @@ class ProjectsPanel(QWidget):
 
             count += 1
 
+        self._on_selection_changed()
         return count

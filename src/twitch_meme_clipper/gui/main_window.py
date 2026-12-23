@@ -1,5 +1,6 @@
 import logging
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -223,6 +224,7 @@ class MainWindow(QMainWindow):
 
         self.ai_panel.apply_settings(self.setup_panel.get_settings())
         self.setup_panel.settings_saved.connect(self.on_setup_saved)
+        self.projects_panel.delete_project_requested.connect(self.delete_project_dialog)
         self.refresh_projects_list()
 
         # Playback & player connections
@@ -489,6 +491,80 @@ class MainWindow(QMainWindow):
     def _autosave_project(self) -> None:
         if self.project_path and self.current_project:
             self._save_current_project()
+
+    def delete_project_dialog(self, proj_path_str: str, mode: str | None = None) -> bool:
+        proj_path = Path(proj_path_str)
+        if not proj_path.exists():
+            self.refresh_projects_list()
+            return False
+
+        proj_dir = proj_path.parent
+        projects_root = Path(
+            self.setup_panel.get_settings().get(
+                "default_projects_dir", str(Path.cwd() / "projects")
+            )
+        ).resolve()
+        can_delete_folder = (
+            proj_dir.resolve() != projects_root
+            and proj_dir.resolve() != Path.cwd().resolve()
+        )
+
+        chosen_mode = mode
+        if chosen_mode is None:
+            box = QMessageBox(self)
+            box.setWindowTitle("Usuń projekt")
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText(f"Czy na pewno chcesz usunąć projekt:\n{proj_dir.name} ({proj_path.name})?")
+            btn_file = box.addButton("Tylko plik projektu", QMessageBox.ButtonRole.AcceptRole)
+            btn_folder = (
+                box.addButton("Cały folder z plikami", QMessageBox.ButtonRole.DestructiveRole)
+                if can_delete_folder
+                else None
+            )
+            btn_cancel = box.addButton("Anuluj", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_cancel)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == btn_file:
+                chosen_mode = "file"
+            elif btn_folder is not None and clicked == btn_folder:
+                chosen_mode = "folder"
+            else:
+                return False
+
+        is_active = (
+            self.project_path is not None
+            and self.project_path.resolve() == proj_path.resolve()
+        )
+        if is_active:
+            self.player_widget.clear_media()
+            self.project_path = None
+            self.current_project = None
+            self.current_media_path = None
+            self.media_info = None
+            self._previewing_clip_path = None
+            self.btn_back_to_vod.setVisible(False)
+            self.clips = []
+            self.clips_panel.set_clips([])
+            self.clips_panel.show_clip_details(None)
+            self.chat_panel.clear()
+            self.controls.set_duration_ms(0)
+
+        try:
+            if chosen_mode == "folder" and can_delete_folder:
+                shutil.rmtree(proj_dir)
+                logger.info("Deleted project folder: %s", proj_dir)
+            else:
+                proj_path.unlink(missing_ok=True)
+                logger.info("Deleted project file: %s", proj_path)
+        except Exception as exc:
+            logger.exception("Failed to delete project %s", proj_path)
+            self.error_handler.report("Błąd usuwania projektu", exc)
+            return False
+
+        self.refresh_projects_list()
+        self.statusBar().showMessage(f"Usunięto projekt: {proj_dir.name}", 5000)
+        return True
 
     # --- Playback & Range Controls ---
 

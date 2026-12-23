@@ -357,3 +357,34 @@ def test_projects_panel(qapp, tmp_path):
     assert emitted_paths[0] == str(proj_path.resolve())
     panel.close()
 
+
+def test_delete_project(qapp, tmp_path):
+    from twitch_meme_clipper.models import ClipProject
+    from twitch_meme_clipper.storage.project_io import save_project
+
+    vod_dir = tmp_path / "vod_888"
+    vod_dir.mkdir(parents=True, exist_ok=True)
+    proj_file = vod_dir / "project.clipproj.json"
+    extra_file = vod_dir / "notes.txt"
+    extra_file.write_text("keep or delete", encoding="utf-8")
+    save_project(ClipProject(vod_id="888"), proj_file)
+
+    w = MainWindow()
+    w.setup_panel.projects_dir_edit.setText(str(tmp_path))
+    w.load_project_file(proj_file)
+    assert w.project_path == proj_file
+
+    # Delete only project file
+    assert w.delete_project_dialog(str(proj_file), mode="file") is True
+    assert not proj_file.exists()
+    assert extra_file.exists()
+    assert w.project_path is None
+
+    # Re-create and delete entire folder
+    save_project(ClipProject(vod_id="888"), proj_file)
+    w.load_project_file(proj_file)
+    assert w.delete_project_dialog(str(proj_file), mode="folder") is True
+    assert not vod_dir.exists()
+    assert w.project_path is None
+    w.close()
+
