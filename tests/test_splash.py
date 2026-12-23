@@ -22,7 +22,7 @@ def _ensure_app() -> QApplication:
 
 def test_version_and_splash_pixmap() -> None:
     _ensure_app()
-    assert __version__ == "0.2.0"
+    assert __version__ == "0.2.1"
     pixmap = create_splash_pixmap()
     assert not pixmap.isNull()
     assert pixmap.width() == 540

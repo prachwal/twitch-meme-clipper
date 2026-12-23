@@ -3,6 +3,16 @@
 Wszystkie istotne zmiany w projekcie **Twitch Meme Clipper** są dokumentowane w tym pliku.
 Format oparty o [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/) i [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-23
+
+### Poprawki
+- **Twitch OAuth PKCE (`dev.twitch.tv`)**:
+  - Dodano opcjonalne pole **Twitch Client Secret** w zakładce *Setup* (przechowywane w OS Keyring) dla aplikacji typu **Confidential**.
+  - Ulepszono raportowanie błędów `POST https://id.twitch.tv/oauth2/token` i `refresh_access_token` o pełną treść odpowiedzi JSON z Twitcha.
+  - Usunięto deadlock przy zamykaniu `TwitchOAuthDialog` (usunięcie blokującego `HTTPServer.shutdown()`, obsługa `done()`/`closeEvent()`) oraz przeniesiono wymianę kodu na token do wątku tła (`_TokenExchangeWorker`).
+- **Dokumentacja**:
+  - Zaktualizowano [USER_GUIDE.md](USER_GUIDE.md) o instrukcję konfiguracji `dev.twitch.tv` (Public vs Confidential, Redirect URL, Keyring) oraz oczyszczono [README.md](README.md).
+
 ## [0.2.0] - 2026-12-23
 
 ### Dodane

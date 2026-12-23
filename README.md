@@ -46,7 +46,7 @@ uv run memeclip-mcp
 .\.venv\Scripts\ruff.exe check .
 ```
 
-*(Stan na 2026-12-23, wersja `v0.2.0`: `86 passed`, `ruff check .` bez błędów.)*
+*(Stan na 2026-12-23, wersja `v0.2.1`: `86 passed`, `ruff check .` bez błędów.)*
 
 ---
 
