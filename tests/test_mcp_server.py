@@ -123,7 +123,7 @@ def test_mcp_detect_peaks_and_export(tmp_path: Path, monkeypatch):
     chat_file = Path(proj_path).parent / "chat.json"
     comments = [
         {
-            "content_offset_seconds": 10.0,
+            "content_offset_seconds": 10.0 + (i * 0.1),
             "commenter": {"_id": f"u{i}"},
             "message": {"body": "OMEGALUL"},
         }

@@ -18,6 +18,7 @@ dev = [
 ]
 
 [project.scripts]
+memeclip = "twitch_meme_clipper.cli:main"
 memeclip-gui = "twitch_meme_clipper.gui.app:main"
 memeclip-mcp = "twitch_meme_clipper.mcp.server:main"
 

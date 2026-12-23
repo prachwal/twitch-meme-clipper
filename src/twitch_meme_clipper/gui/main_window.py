@@ -768,10 +768,9 @@ class MainWindow(QMainWindow):
 
         if analysis.is_false_alarm or analysis.verdict == "reject":
             clip.status = "rejected"
-        elif analysis.verdict == "accept":
-            clip.status = "approved"
         else:
             clip.status = "draft"
+        clip.ai_recommendation = analysis.verdict
 
         flags = f" [{', '.join(analysis.risk_flags)}]" if analysis.risk_flags else ""
         clip.notes = f"AI {analysis.score}/100 ({analysis.verdict}){flags}: {analysis.explanation}"

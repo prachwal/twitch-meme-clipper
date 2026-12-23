@@ -11,7 +11,7 @@ def test_project_io_roundtrip(tmp_path: Path):
     seg = ClipSegment(title="Funny moment", start_ms=5000, end_ms=15000, punchline_ms=10000)
     
     project = ClipProject(
-        schema_version="1.0",
+        schema_version="1.1",
         source_media_path="source.mp4",
         media_info=mi,
         clips=[seg],

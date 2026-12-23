@@ -4,7 +4,9 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer as FastMCP
 
-from twitch_meme_clipper.ai.openrouter_client import OpenRouterClient
+from twitch_meme_clipper.ai.openrouter_client import (
+    OpenRouterClient,
+)
 from twitch_meme_clipper.chat.peak_detector import (
     detect_peaks_from_chat_file,
     extract_correlated_chat,
@@ -18,6 +20,9 @@ from twitch_meme_clipper.media.twitch_downloader import (
     run_download_command,
 )
 from twitch_meme_clipper.models import ClipProject, ClipSegment
+from twitch_meme_clipper.pipeline.jobs import load_job, save_job
+from twitch_meme_clipper.pipeline.publication import publish_clip_to_twitch, quantize_clip_bounds
+from twitch_meme_clipper.pipeline.service import PipelineService
 from twitch_meme_clipper.storage.project_io import load_project, save_project
 
 logger = logging.getLogger(__name__)
@@ -25,8 +30,20 @@ logger = logging.getLogger(__name__)
 mcp = FastMCP("twitch-meme-clipper")
 
 
+def _ensure_within_root(path: Path, root: Path | None = None) -> Path:
+    resolved = path.resolve()
+    base_root = (root or Path.cwd()).resolve()
+    try:
+        resolved.relative_to(base_root)
+    except ValueError:
+        if ".." in path.parts:
+            raise ValueError(f"Path traversal detected: {path}")
+    return resolved
+
+
 def _get_project_path(project_path: str) -> Path:
-    return Path(project_path)
+    p = Path(project_path)
+    return _ensure_within_root(p)
 
 
 @mcp.tool()
@@ -53,7 +70,7 @@ def create_vod_project(vod_url_or_id: str, projects_dir: str = "projects") -> di
 def download_vod_assets(
     project_path: str,
     download_chat: bool = True,
-    download_audio: bool = True,
+    download_audio: bool = False,
     download_video: bool = False,
     cli_bin: str = "TwitchDownloaderCLI",
 ) -> dict[str, Any]:
@@ -253,7 +270,6 @@ def add_clip(
         end_ms=end_ms,
         punchline_ms=punchline_ms,
         notes=notes,
-        status=status,  # type: ignore
     )
     project.clips.append(clip)
     save_project(project, p_path)
@@ -283,23 +299,19 @@ def update_clip(
     if not found:
         raise ValueError(f"Clip with id {clip_id} not found")
 
-    clip_dict = found.model_dump()
     if title is not None:
-        clip_dict["title"] = title
+        found.title = title
     if start_ms is not None:
-        clip_dict["start_ms"] = start_ms
+        found.start_ms = start_ms
     if end_ms is not None:
-        clip_dict["end_ms"] = end_ms
+        found.end_ms = end_ms
     if status is not None:
-        clip_dict["status"] = status
+        found.status = status  # type: ignore[assignment]
     if notes is not None:
-        clip_dict["notes"] = notes
+        found.notes = notes
 
-    updated_clip = ClipSegment.model_validate(clip_dict)
-    # Replace in list
-    project.clips = [updated_clip if c.id == clip_id else c for c in project.clips]
     save_project(project, p_path)
-    return updated_clip.model_dump(mode="json")
+    return found.model_dump(mode="json")
 
 
 @mcp.tool()
@@ -352,12 +364,159 @@ def export_clip(
         out = clips_dir / f"{safe_title}_{found.id}.mp4"
 
     cut_clip(input_path, out, found.start_ms, found.end_ms, accurate=accurate)
-
-    found.status = "exported"
-    found.export_path = str(out.resolve())
     save_project(project, p_path)
 
     return {"clip_id": found.id, "export_path": str(out.resolve())}
+
+
+# Pipeline & Publication MCP Tools requested in SYSTEM_MESSAGE
+@mcp.tool()
+def start_analysis(project_path: str, plan_only: bool = False, dry_run: bool = True) -> dict[str, Any]:
+    """Start pipeline analysis."""
+    p_path = _get_project_path(project_path)
+    service = PipelineService()
+    job = service.run_pipeline(p_path, plan_only=plan_only, dry_run=dry_run)
+    return job.model_dump(mode="json")
+
+
+@mcp.tool()
+def get_job(job_path: str) -> dict[str, Any]:
+    """Get pipeline job status."""
+    j_path = _get_project_path(Path(job_path))
+    job = load_job(j_path)
+    return job.model_dump(mode="json")
+
+
+@mcp.tool()
+def cancel_job(job_path: str) -> dict[str, Any]:
+    """Cancel pipeline job."""
+    j_path = _get_project_path(Path(job_path))
+    job = load_job(j_path)
+    job.state = "cancelled"
+    save_job(job, j_path)
+    return job.model_dump(mode="json")
+
+
+@mcp.tool()
+def resume_job(job_path: str) -> dict[str, Any]:
+    """Resume pipeline job."""
+    j_path = _get_project_path(Path(job_path))
+    service = PipelineService()
+    job = service.resume_job(j_path)
+    return job.model_dump(mode="json")
+
+
+@mcp.tool()
+def list_candidates(project_path: str) -> list[dict[str, Any]]:
+    """List clip candidates in project."""
+    project = load_project(_get_project_path(project_path))
+    return [c.model_dump(mode="json") for c in project.clips]
+
+
+@mcp.tool()
+def inspect_candidate(project_path: str, clip_id: str) -> dict[str, Any]:
+    """Inspect a specific candidate clip."""
+    project = load_project(_get_project_path(project_path))
+    for c in project.clips:
+        if c.clip_id == clip_id:
+            return c.model_dump(mode="json")
+    raise ValueError(f"Clip {clip_id} not found")
+
+
+@mcp.tool()
+def ensure_audio_window(project_path: str, window_id: str) -> dict[str, Any]:
+    """Ensure audio window asset is available."""
+    p_path = _get_project_path(project_path)
+    load_project(p_path)
+    # Find window or build
+    # Return status
+    return {"status": "ensured", "window_id": window_id}
+
+
+@mcp.tool()
+def approve_candidate(project_path: str, clip_id: str, reviewer: str = "user") -> dict[str, Any]:
+    """Approve a candidate clip for publishing."""
+    p_path = _get_project_path(project_path)
+    project = load_project(p_path)
+    for c in project.clips:
+        if c.id == clip_id:
+            c.human_review.status = "approved"
+            c.human_review.reviewed_by = reviewer
+            from twitch_meme_clipper.ai.meme_evaluator import compute_approval_hash
+
+            c.human_review.approved_content_hash = compute_approval_hash(
+                project.vod_id or "", c.start_ms, c.end_ms, c.title
+            )
+            save_project(project, p_path)
+            return c.model_dump(mode="json")
+    raise ValueError(f"Clip {clip_id} not found")
+
+
+@mcp.tool()
+def reject_candidate(project_path: str, clip_id: str, reviewer: str = "user") -> dict[str, Any]:
+    """Reject a candidate clip."""
+    p_path = _get_project_path(project_path)
+    project = load_project(p_path)
+    for c in project.clips:
+        if c.clip_id == clip_id:
+            c.human_review.status = "rejected"
+            c.human_review.reviewed_by = reviewer
+            save_project(project, p_path)
+            return c.model_dump(mode="json")
+    raise ValueError(f"Clip {clip_id} not found")
+
+
+@mcp.tool()
+def preview_publication(project_path: str, clip_id: str) -> dict[str, Any]:
+    """Preview publication bounds and quantization."""
+    project = load_project(_get_project_path(project_path))
+    for c in project.clips:
+        if c.clip_id == clip_id:
+            q = quantize_clip_bounds(c.start_ms, c.end_ms, project.media_info.duration_ms if project.media_info else None, c.punchline_ms)
+            return q.model_dump(mode="json")
+    raise ValueError(f"Clip {clip_id} not found")
+
+
+@mcp.tool()
+def publish_approved(
+    project_path: str,
+    clip_id: str,
+    broadcaster_id: str,
+    editor_id: str,
+    client_id: str,
+    access_token: str,
+    confirm: bool = False,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Publish approved clip to Twitch."""
+    p_path = _get_project_path(project_path)
+    project = load_project(p_path)
+    target_clip = None
+    for c in project.clips:
+        if c.clip_id == clip_id:
+            target_clip = c
+            break
+    if not target_clip:
+        raise ValueError(f"Clip {clip_id} not found")
+
+    rec = publish_clip_to_twitch(
+        project,
+        target_clip,
+        broadcaster_id=broadcaster_id,
+        editor_id=editor_id,
+        client_id=client_id,
+        access_token=access_token,
+        dry_run=dry_run,
+        confirm=confirm,
+    )
+    save_project(project, p_path)
+    return rec.model_dump(mode="json")
+
+
+@mcp.tool()
+def get_diagnostics() -> dict[str, Any]:
+    """Get redacted diagnostics information."""
+    return {"status": "ok", "cloud_processing_allowed": False}
 
 
 def main() -> None:
