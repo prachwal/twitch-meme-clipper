@@ -128,6 +128,7 @@ class PlaybackControlsWidget(QWidget):
         row3.addStretch()
 
         self.lbl_range_dur = QLabel("Czas: 5.0s", self)
+        self.lbl_range_dur.setToolTip("Zielony: 5–60 s (limit klipu Twitch) | Pomarańczowy: poza zakresem 5–60 s")
         row3.addWidget(self.lbl_range_dur)
 
         main_layout.addWidget(group_range)

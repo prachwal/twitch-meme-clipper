@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QSpinBox,
@@ -112,6 +113,14 @@ class ClipsPanel(QWidget):
 
         layout.addWidget(group_add)
 
+        # Add color legend right above self.table
+        legend_label = QLabel(
+            "Legenda statusów:  🟢 Zielony = Zatwierdzeny (do eksportu)   |   🔴 Czerwony = Odrzucony (fałszywy alarm)   |   ⚪ Domyślny = Szkic / Wyeksportowany",
+            self,
+        )
+        legend_label.setWordWrap(True)
+        layout.addWidget(legend_label)
+
         # Table widget for clips (6 columns)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Tytuł", "Start", "Koniec", "Czas", "Status", "Podgląd / Notatki"])
@@ -125,6 +134,16 @@ class ClipsPanel(QWidget):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_table_context_menu)
         layout.addWidget(self.table)
+
+        # Add notes & details preview box below self.table
+        details_group = QGroupBox("Podgląd notatki i szczegółów klipu", self)
+        details_layout = QVBoxLayout(details_group)
+        self.details_view = QPlainTextEdit(self)
+        self.details_view.setReadOnly(True)
+        self.details_view.setMaximumHeight(90)
+        self.details_view.setPlaceholderText("Kliknij klip na liście, aby zobaczyć pełną notatkę, ocenę AI i szczegóły...")
+        details_layout.addWidget(self.details_view)
+        layout.addWidget(details_group)
 
         # Batch progress row (hidden by default)
         self.batch_progress_widget = QWidget(self)
@@ -154,7 +173,7 @@ class ClipsPanel(QWidget):
 
         self.btn_export_fast = QPushButton("Eksport szybki")
         self.btn_export_accurate = QPushButton("Eksport dokładny")
-        self.btn_export_all = QPushButton("Eksportuj wszystkie")
+        self.btn_export_all = QPushButton("Eksportuj zatwierdzone")
 
         # Alias for backward compatibility if inspected/called
         self.btn_analyze_ai = self.btn_analyze_selected
@@ -167,9 +186,9 @@ class ClipsPanel(QWidget):
         self.btn_analyze_selected.setToolTip("Uruchom ocenę AI dla zaznaczonych klipów.")
         self.btn_analyze_all.setToolTip("Uruchom ocenę AI dla wszystkich klipów w projekcie.")
 
-        self.btn_export_fast.setToolTip("Szybki eksport (stream copy) bez ponownego kodowania (bardzo szybki).")
-        self.btn_export_accurate.setToolTip("Dokładny eksport z ponownym kodowaniem (re-encode, idealny przycięcie co do klatki).")
-        self.btn_export_all.setToolTip("Eksportuj wszystkie zatwierdzone klipy w projekcie.")
+        self.btn_export_fast.setToolTip("Eksportuje wyłącznie klipy ze statusem 'approved' (zatwierdzone). Szybki eksport (stream copy) bez ponownego kodowania.")
+        self.btn_export_accurate.setToolTip("Eksportuje wyłącznie klipy ze statusem 'approved' (zatwierdzone). Dokładny eksport z ponownym kodowaniem.")
+        self.btn_export_all.setToolTip("Eksportuje wyłącznie klipy ze statusem 'approved' (zatwierdzone).")
 
         row1_layout.addWidget(self.btn_approve)
         row1_layout.addWidget(self.btn_reject)
@@ -219,6 +238,12 @@ class ClipsPanel(QWidget):
             self.table.setItem(row, 5, QTableWidgetItem(clip.notes))
             self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole, clip.id)
 
+            tooltip_text = clip.notes or clip.title
+            for col in range(6):
+                item = self.table.item(row, col)
+                if item:
+                    item.setToolTip(tooltip_text)
+
             if clip.status == "rejected":
                 for col in range(6):
                     item = self.table.item(row, col)
@@ -239,11 +264,30 @@ class ClipsPanel(QWidget):
                     ids.append(cid)
         return ids
 
+    def show_clip_details(self, clip: ClipSegment | None) -> None:
+        if clip is None:
+            self.details_view.clear()
+            return
+        lines = [
+            f"{clip.title}  [{format_ms(clip.start_ms)} – {format_ms(clip.end_ms)}, {clip.duration_ms / 1000.0:.1f}s]  |  Status: {clip.status}"
+        ]
+        if clip.ai_recommendation:
+            lines.append(f"Rekomendacja AI: {clip.ai_recommendation}")
+        if clip.notes:
+            lines.append(f"Notatka: {clip.notes}")
+        if clip.transcript and clip.transcript.text:
+            lines.append(f"Transkrypt: {clip.transcript.text[:300]}")
+        self.details_view.setPlainText("\n".join(lines))
+
     def _on_selection_changed(self) -> None:
         ids = self.selected_clip_ids()
         n = len(ids)
         if n > 0:
+            clip = self._find_clip(ids[0])
+            self.show_clip_details(clip)
             self.clip_selected.emit(ids[0])
+        else:
+            self.show_clip_details(None)
 
         # Update button labels with count (N) when N > 1
         suffix = f" ({n})" if n > 1 else ""

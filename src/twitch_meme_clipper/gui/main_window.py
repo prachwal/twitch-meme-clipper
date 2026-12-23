@@ -556,6 +556,8 @@ class MainWindow(QMainWindow):
 
     def on_clip_selected(self, clip_id: str) -> None:
         clip = self._find_clip(clip_id)
+        if clip:
+            self.clips_panel.show_clip_details(clip)
         if not clip:
             return
         if self._previewing_clip_path:
@@ -1005,13 +1007,36 @@ class MainWindow(QMainWindow):
     # --- Clip Export (Multi-Object) ---
 
     def export_all_clips(self, accurate: bool) -> None:
-        self.export_clips_batch([c.id for c in self.clips], accurate)
+        approved_ids = [c.id for c in self.clips if c.status == "approved"]
+        if not approved_ids:
+            QMessageBox.information(
+                self,
+                "Brak zatwierdzonych klipów",
+                "Eksportować można wyłącznie zatwierdzone klipy. Zaznacz wybrane klipy i kliknij „Zatwierdź”.",
+            )
+            return
+        self.export_clips_batch(approved_ids, accurate)
 
     def export_clips_batch(self, clip_ids: list[str], accurate: bool) -> None:
-        targets = [c for c in self.clips if c.id in set(clip_ids)]
-        if not targets:
-            QMessageBox.information(self, "Brak klipów", "Zaznacz przynajmniej jeden klip.")
+        selected = [c for c in self.clips if c.id in set(clip_ids)]
+        targets = [c for c in selected if c.status == "approved"]
+        if selected and not targets:
+            QMessageBox.information(
+                self,
+                "Wymagane zatwierdzenie",
+                "Eksportować można wyłącznie zatwierdzone klipy (zielone). Najpierw kliknij „Zatwierdź”.",
+            )
             return
+        if not targets:
+            targets = [c for c in self.clips if c.id in set(clip_ids)]
+        if not targets:
+            return
+        if len(targets) < len(selected):
+            self.statusBar().showMessage(
+                f"Pominięto {len(selected) - len(targets)} niezatwierdzonych klipów — eksportuję {len(targets)} zatwierdzonych.",
+                6000,
+            )
+
         if not self.current_media_path and not any(c.preview_media_path for c in targets):
             QMessageBox.warning(self, "Brak pliku", "Brak pliku źródłowego do eksportu.")
             return

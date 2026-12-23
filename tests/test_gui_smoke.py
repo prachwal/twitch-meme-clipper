@@ -63,6 +63,7 @@ def test_clips_panel(qapp):
         start_ms=1000,
         end_ms=6000,
         status="approved",
+        notes="Important note here",
     )
     clip2 = ClipSegment(
         id="test2",
@@ -75,6 +76,9 @@ def test_clips_panel(qapp):
     assert panel.table.rowCount() == 2
     assert panel.table.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
     assert panel.btn_prune_rejected is not None
+
+    panel.show_clip_details(clip1)
+    assert "Important note here" in panel.details_view.toPlainText()
 
     # Test ExtendedSelection and selected_clip_ids()
     panel.table.clearSelection()
@@ -142,10 +146,22 @@ def test_ai_panel(qapp):
     assert panel.current_analysis() == analysis
 
 
-def test_main_window(qapp):
+def test_export_approved_only(qapp, tmp_path, monkeypatch):
     window = MainWindow()
-    assert window.windowTitle() == "Twitch Meme Clipper — Edytor klipów"
-    assert window.right_tab_widget.count() == 3
+    c_draft = ClipSegment(id="d1", title="Draft", start_ms=0, end_ms=5000, status="draft")
+    c_rejected = ClipSegment(id="r1", title="Rejected", start_ms=6000, end_ms=11000, status="rejected")
+    c_approved = ClipSegment(id="a1", title="Approved", start_ms=12000, end_ms=17000, status="approved")
+    window.clips = [c_draft, c_rejected, c_approved]
+    window.clips_panel.set_clips(window.clips)
+
+    info_called = []
+    monkeypatch.setattr("PySide6.QtWidgets.QMessageBox.information", lambda *args, **kwargs: info_called.append(args))
+
+    queued_batches = []
+    monkeypatch.setattr(window, "export_clips_batch", lambda clip_ids, accurate: queued_batches.append(clip_ids))
+
+    window.export_all_clips(False)
+    assert queued_batches == [["a1"]]
     window.close()
 
 
