@@ -111,7 +111,13 @@ W raporcie `doctor --json` pola `"available"` dla `TwitchDownloaderCLI`, `ffmpeg
    - **Dostawca STT:** `auto` (lub `groq` / `deepinfra`)
    - **Model analityczny LLM:** domyślnie `google/gemini-helium`
 4. Sprawdź ścieżki **TwitchDownloaderCLI**, **FFmpeg** oraz **Domyślny katalog projektów** (domyślnie `projects\` w repozytorium).
-5. Kliknij **Zapisz konfigurację**.
+5. *(Opcjonalnie do publikacji klipów na Twitch)* Skonfiguruj sekcję **Twitch OAuth (Publikacja klipów)**:
+   - Zarejestruj aplikację w konsoli Twitch: https://dev.twitch.tv/console/apps
+   - Ustaw **OAuth Redirect URLs** na dokładnie: `http://localhost:8765/callback`
+   - Jeśli **Client Type** aplikacji to **Confidential** (domyślne dla aplikacji web/server), wklej zarówno **Twitch Client ID**, jak i **Twitch Client Secret** (dla typu **Public** pole *Client Secret* zostaw puste).
+   - Kliknij **Zaloguj przez Twitch (OAuth PKCE)** i zatwierdź uprawnienie `editor:manage:clips`.
+   - Zarządzanie nadanymi uprawnieniami / odwołanie dostępu na koncie Twitch: https://www.twitch.tv/settings/connections
+6. Kliknij **Zapisz konfigurację** — sekrety (klucz OpenRouter, Twitch Client Secret, tokeny OAuth) są zapisywane bezpiecznie w **OS Keyring** (Menedżer poświadczeń Windows), a nie jawnym tekstem w rejestrze.
 
 ### Krok 2: Utworzenie projektu z Twitch VOD
 1. Kliknij **Twitch VOD** na pasku narzędzi (lub `Plik -> Nowy projekt z Twitch VOD...`).
@@ -163,7 +169,7 @@ W raporcie `doctor --json` pola `"available"` dla `TwitchDownloaderCLI`, `ffmpeg
    - **Pobierz fragment wideo (`.mp4`) i podgląd** / **Pobierz fragment audio (`.m4a`) i podgląd** — pobiera krótki wycinek z Twitcha i od razu odtwarza w oknie podglądu (przycisk **Powrót do pełnego VOD** przywraca pełny plik).
    - **Rozpoznaj + Korelacja + Analiza AI**
    - **Zatwierdź (`approved`)** / **Odrzuć**
-   - **Publikuj na Twitch (Preview)** — podgląd skwantyzowanych parametrów publikacji (`vod_offset`, `duration`)
+   - **Publikuj na Twitch...** — podgląd skwantyzowanych parametrów (`vod_offset`, `duration`) i natywna publikacja klipu przez Twitch Helix API (dla zatwierdzonych klipów po zalogowaniu OAuth PKCE)
    - **Eksport szybki** / **Eksport dokładny** / **Usuń**
 5. **Eksport klipów do MP4:**
    - **Eksportować można wyłącznie zatwierdzone klipy (🟢 zielone / `approved`).**
