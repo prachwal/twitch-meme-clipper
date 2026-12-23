@@ -241,3 +241,7 @@ Potwierdzono 28 elementów implementacji/testów w kodzie na main; nie uruchamia
 - [ ] Uruchomić zestaw testów i zapisać wyniki/commit; testy są tylko potwierdzone w źródłach.
 - [ ] Gold set w PL, holdout, benchmark precision/recall, IoU, granice, FP/h, transfer i koszt, porównanie trybu chat-first z full VOD; nie ma dowodu pomiarów.
 - [ ] E2E offline całego pipeline, testy braku czatu/pików, awarii CLI/HTTP/429, retry i resume; test Windows/Linux, security i retencja; smoke z autoryzacją.
+
+
+## Instrukcja dokończenia — 2026-12-23
+[IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md) zawiera konkretne kontrakty, algorytmy, ścieżki plików, wywołania API, przykłady mapowania czasu, testy i kolejność prac dla PY01–PY10. W przypadku rozbieżności implementacyjnych (GUI/MCP, JSON zamiast SQLite, OpenRouter zamiast lokalnego faster-whisper) przewodnik opisuje aktualny kierunek, bez wymogu przepisywania działającego kodu. Wszystkie 10 issues uzupełniono o odpowiednie sekcje.
