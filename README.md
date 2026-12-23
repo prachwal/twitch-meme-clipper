@@ -7,6 +7,7 @@ Projekt automatu do wykrywania memicznych momentów z Twitch VOD. Implementacja 
 Dostępny transkrypt + pełny czat → reakcje widowni → szersze fragmenty audio → Whisper → LLM (transkrypt + czat) → review → natywny klip przez Twitch API.
 
 - [Aktualna pełna specyfikacja Python](PYTHON_IMPLEMENTATION.md)
+- [Instrukcja dokończenia implementacji — szczegóły wszystkich issues](IMPLEMENTATION_GUIDE.md)
 - [Projekt GUI (PySide6 + FFmpeg)](GUI_DESIGN.md)
 - [Pierwotna architektura referencyjna — nieaktywna](PROJECT.md)
 - [Issues](https://github.com/prachwal/twitch-meme-clipper/issues)
