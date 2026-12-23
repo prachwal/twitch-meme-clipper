@@ -141,3 +141,103 @@ Kryteria akceptacji:
 - [ ] [PY08 — Trwały pipeline, cache, CLI oraz diagnostyka](https://github.com/prachwal/twitch-meme-clipper/issues/6) — zależności: PY01–PY07
 - [ ] [PY09 — Twitch OAuth oraz natywne tworzenie klipu z VOD](https://github.com/prachwal/twitch-meme-clipper/issues/7) — zależności: PY01,PY07,PY08
 - [ ] [PY10 — Benchmark i testy akceptacyjne pełnego pipeline](https://github.com/prachwal/twitch-meme-clipper/issues/3) — zależności: PY02–PY09
+
+
+## Stan implementacji — audyt 2026-12-23
+
+Potwierdzono 28 elementów implementacji/testów w kodzie na main; nie uruchamiano testów ani wywołań produkcyjnych. Żadne issue nie spełnia jeszcze wszystkich pierwotnych kryteriów. Aktualna implementacja używa GUI PySide6, OpenRouter STT/LLM, JSON project persistence oraz MCP. SQLite, lokalny faster-whisper i CLI pozostają propozycjami do weryfikacji/ADR. Natywna publikacja Twitch nie jest jeszcze zaimplementowana; lokalny eksport FFmpeg jej nie zastępuje.
+
+| Etap | Status | Potwierdzone / pozostało |
+|---|---|---:|
+| [[PY01] Bootstrap Python CLI i kontrakty danych](https://github.com/prachwal/twitch-meme-clipper/issues/4) | Częściowo | 4 / 3 |
+| [[PY02] Metadane i pobranie dostępnej transkrypcji oraz czatu](https://github.com/prachwal/twitch-meme-clipper/issues/1) | Częściowo | 4 / 3 |
+| [[PY03] Detektor reakcji widzów i ranking pików](https://github.com/prachwal/twitch-meme-clipper/issues/9) | Częściowo | 3 / 3 |
+| [[PY04] Pobranie szerokiego audio wyłącznie dla pików](https://github.com/prachwal/twitch-meme-clipper/issues/5) | Częściowo | 3 / 3 |
+| [[PY05] Whisper na wybranych fragmentach](https://github.com/prachwal/twitch-meme-clipper/issues/8) | Częściowo | 3 / 3 |
+| [[PY06] Pakiet kontekstu dla LLM](https://github.com/prachwal/twitch-meme-clipper/issues/2) | Częściowo | 3 / 3 |
+| [[PY07] LLM: ocena memicznego potencjału i dokładne cięcie](https://github.com/prachwal/twitch-meme-clipper/issues/10) | Częściowo | 3 / 3 |
+| [[PY08] Trwały pipeline, cache, CLI oraz diagnostyka](https://github.com/prachwal/twitch-meme-clipper/issues/6) | Częściowo | 3 / 3 |
+| [[PY09] Twitch OAuth oraz natywne tworzenie klipu z VOD](https://github.com/prachwal/twitch-meme-clipper/issues/7) | Brak natywnej publikacji | 1 / 3 |
+| [[PY10] Benchmark i testy akceptacyjne pełnego pipeline](https://github.com/prachwal/twitch-meme-clipper/issues/3) | Częściowo | 1 / 3 |
+
+**Priorytet:** wyeliminować wymóg pełnego VOD w selektywnej analizie, mapować offsety per fragment, dodać MCP do pobierania fragmentu i orkiestracji, oddzielić rekomendację AI od zatwierdzenia przez operatora. Następnie OAuth/Helix publikacja i test E2E.
+
+### Szczegółowa checklista audytu
+
+#### [PY01] Bootstrap Python CLI i kontrakty danych
+- [x] Python 3.12+, pyproject/uv.lock, PySide6, Pydantic, Typer, httpx, pytest/Ruff; entrypointy GUI i MCP (`pyproject.toml`).
+- [x] Modele MediaInfo, TranscriptWord/Segment/Result, MemeAnalysis, ClipSegment i ClipProject z schema_version i czasem w ms (`models.py`).
+- [x] Atomowy zapis projektu JSON oraz raportów TXT/JSON (`storage/project_io.py`, `storage/analysis_io.py`); testy roundtrip i modeli istnieją.
+- [x] Wykrywanie TwitchDownloaderCLI i logowanie (`media/twitch_downloader.py`, `logging_config.py`); ustawienia GUI i OPENROUTER_API_KEY.
+- [ ] CLI doctor i dedykowany headless CLI analyze/inspect/review/resume/publish; sprawdzenie wersji oraz dysku i CPU/GPU.
+- [ ] Brak CI Windows/Linux w drzewie; zweryfikować czystą instalację i uruchomić testy.
+- [ ] Ustalić ADR dla JSON zamiast SQLite; uzupełnić modele pokrycia, artefaktów i publikacji; audyt sekretów i konfiguracji.
+
+#### [PY02] Metadane i pobranie dostępnej transkrypcji oraz czatu
+- [x] Walidacja VOD ID/URL i komenda chatdownload z -E; uruchomienie subprocess z listą argumentów shell=False (`media/twitch_downloader.py`).
+- [x] GUI i MCP pobierają chat JSON, zapisują ścieżkę projektu i umożliwiają samodzielny import mediów (`gui/twitch_vod_worker.py`, `mcp/server.py`).
+- [x] Parser odczytuje offset, treść, ID użytkownika; obsługuje brak pliku/błędny JSON i agreguje reakcje (`chat/peak_detector.py`).
+- [x] Testy konstrukcji komendy/ID oraz fixture czatu istnieją (`tests/test_twitch_downloader.py`, `tests/test_mcp_server.py`).
+- [ ] Helix Get Videos, opcjonalny import transkryptu JSON/SRT/VTT, status missing/partial/complete, metadane duration.
+- [ ] Trwała normalizacja, dedup message_id, sort, emote fragments, hash/pokrycie; pseudonimizacja i odróżnienie brakującego czatu od zera reakcji.
+- [ ] Testy timeout (w trybie streaming odczyt stdout może blokować przed wait), niepoprawnego JSON, unicode i braku replay; domyślnie chat-only w MCP.
+
+#### [PY03] Detektor reakcji widzów i ranking pików
+- [x] Konfigurowalne biny 5s, min 3 unique users, median/MAD globalnie dla niepustych binów, słownik śmiechu, licznik wiadomości/unikalnych widzów (`chat/peak_detector.py`).
+- [x] Ranking bez LLM, merge centrów <=15s, limit max_peaks, kontekst -60/+25s oraz próbki tekstu; narzędzie MCP i worker GUI.
+- [x] Syntetyczny test pozytywnego piku oraz MCP fixture wykrywania istnieją (`tests/test_mcp_server.py`).
+- [ ] Rolling baseline 5 minut (aktualnie globalny), wagi/cechy novelty i phrase bursts, cap spammera, filtrowanie botów/alertów przed detekcją; poprawić unique_users po merge.
+- [ ] Usunąć lub jawnie oznaczyć fallback na zwykłe aktywne biny (ryzyko fałszywych pików), top K/h zamiast globalnego, merge nakładających się okien i evidence IDs.
+- [ ] Fixture braku reakcji, małego czatu i jednego spamera; dokładność timestampu +/-5s, walidacja parametrów i ponowna kalibracja.
+
+#### [PY04] Pobranie szerokiego audio wyłącznie dla pików
+- [x] Okno kandydatów -60/+25s, clamp początku, GUI ogranicza koniec przy znanym duration (`peak_detector.py`, `gui/main_window.py`).
+- [x] Budowanie selektywnej komendy --beginning/--ending/--trim-mode Exact; GUI pobiera pojedyncze lub wiele wybranych M4A/MP4 (`media/twitch_downloader.py`, `gui/clip_download_worker.py`).
+- [x] FFmpeg wyodrębnia lokalny fragment mono 16kHz i ffprobe odczytuje MediaInfo; test konstrukcji komendy trimmed istnieje.
+- [ ] Połączyć pobieranie wyciętego M4A z AI bez całego VOD: AiWorker/AiBatchWorker i MCP wymagają aktualnego/globalnego media_path; wprowadzić per-window actual_origin_ms i mapowanie lokalne/globalne, niezależne od pozycji odtwarzacza.
+- [ ] Zmierzyć rzeczywisty transfer i rzeczywiste granice na przypiętej wersji CLI; rounding początku w dół/końca w górę uwzględnić w origin; kontrola duration i granic VOD.
+- [ ] Deduplikacja okien, manifest/hash/pokrycie, timeout/abort także w trakcie downloadu, atomowy zapis/cache i testy 0 pików = 0 pobrań.
+
+#### [PY05] Whisper na wybranych fragmentach
+- [x] OpenRouter STT `/audio/transcriptions`, domyślny whisper-large-v3-turbo, pl/auto, provider_order, verbose_json i żądane word/segment timestamps (`ai/openrouter_client.py`).
+- [x] Wyodrębnienie wybranego fragmentu FFmpeg, transkrypcja pojedyncza/serii w GUI i MCP; usuwanie pliku tymczasowego.
+- [x] Mapowanie start/end słowa i segmentu z sekund do globalnego ms przez origin_ms; mock test z językiem PL i origin=1000 istnieje (`tests/test_openrouter_client.py`).
+- [ ] ADR: OpenRouter zastąpił lokalny faster-whisper jako aktualny backend; lokalny backend pozostawić opcjonalny, nie oznaczać jako wykonany.
+- [ ] Poprawić obsługę top-level words gdy segmenty też obecne; walidacja timestampów, confidence i zakresu; brak timestampów jako jawny status.
+- [ ] Weryfikacja rzeczywistego origin pobranego fragmentu (PY04), cache hash/model, dedup overlap, testy dwóch zdarzeń i ponownego uruchomienia; test live DeepInfra/Groq (bez deklarowania zgodności przed wynikiem).
+
+#### [PY06] Pakiet kontekstu dla LLM
+- [x] extract_correlated_chat: okno pre/post, liczba wiadomości/unikalnych użytkowników, śmiech i alerty/boty, limit 40 wiadomości, offsety; brak osobnego nicku w wysyłanej strukturze (`chat/peak_detector.py`).
+- [x] GUI i MCP przekazują transkrypt ze znacznikami i agregaty czatu do LLM; system prompt wskazuje dane nieufne oraz korelację z opóźnieniem 2–12s (`ai/openrouter_client.py`).
+- [x] Fixture skorelowanego czatu sprawdza filtr czasu, liczniki i brak pola user (`tests/test_mcp_server.py`).
+- [ ] Redakcja PII i nicków zawartych w samej treści wiadomości/transkrypcji (brak pola user nie jest pełną anonimizacją), opt-in do chmury, limit kontekstu/tokenów.
+- [ ] Trwały context.json z evidence IDs, wersją prompt/schema, coverage, confidence i opcjonalnym wstępnym transkryptem.
+- [ ] Testy opóźnienia reakcji, prompt injection, rzeczywistej redakcji PII i deterministycznej selekcji.
+
+#### [PY07] LLM: ocena memicznego potencjału i dokładne cięcie
+- [x] OpenRouter chat/completions, konfigurowalny base_url/model i timeout; prompt humor/puenta/kontekst oraz przykłady fałszywych alarmów (bot/raid/sub), json_object i parsowanie markdown JSON (`ai/openrouter_client.py`).
+- [x] Pydantic MemeAnalysis: verdict, score 0–100, confidence 0–1, category/title, start/end/punchline, explanation, false_alarm/risk_flags; model ClipSegment sprawdza kolejność i posiada is_twitch_valid.
+- [x] GUI zapisuje wynik, tytuł, zakres, score i status; mock testy akceptacji i false alarm istnieją (`tests/test_openrouter_client.py`).
+- [ ] Wymusić niezależny review człowieka: GUI obecnie nadaje approved po verdict accept; wynik AI powinien być recommendation/draft aż do jawnego approval.
+- [ ] Walidować granice względem analizowanego okna, puentę i długość 5–60s przed zmianą; model nie może wymyślać dowodów; candle/evidence IDs i requires_visual_review.
+- [ ] Koszt/token cap, cache, naprawa JSON i retry bez dodatkowych opłat niekontrolowanych, progi i NMS, pełny schemat i testy błędnych granic, prompt injection, żart wizualny; testy z realnymi fragmentami PL.
+
+#### [PY08] Trwały pipeline, cache, CLI oraz diagnostyka
+- [x] Atomowy JSON projektów i raportów, autosave GUI; status draft/approved/rejected/exported i zapis transkryptu/analizy.
+- [x] MCP 11 tools: create_vod_project, download_vod_assets, get_project_info, probe_media_file, detect_chat_peaks, transcribe_segment, analyze_segment_ai, add_clip, update_clip, delete_clip, export_clip; istnieją testy CRUD i mock eksportu.
+- [x] GUI posiada batch workers, postęp, raport błędów i eksport FFmpeg; oddzielne entrypointy GUI/MCP.
+- [ ] MCP chat-only default (obecnie download_audio=True), selective-download tool i powiązanie peak->audio->ASR->LLM bez full VOD, jedna komenda start_analysis i status/cancel/resume/retry.
+- [ ] Trwały job ledger/cache/hash/locking, retry idempotentne i diagnostyka per stage/koszt; brak pełnego pipeline CLI.
+- [ ] MCP narzędzia review/preview/publish i test end-to-end bez GUI (0 pików = 0 downloadów i wywołań modelu); test bezpieczeństwa ścieżek.
+
+#### [PY09] Twitch OAuth oraz natywne tworzenie klipu z VOD
+- [x] Podstawy modelu ClipSegment: status, tytuł, granice i is_twitch_valid 5–60s; GUI/MCP pozwalają edytować i eksportować klip lokalnie.
+- [ ] Eksport FFmpeg nie jest publikacją Twitch. Brak adaptera OAuth, Helix POST /videos/clips, polling/reconciliation, obsługi scope owner/editor, walidacji tokenów.
+- [ ] Dry-run, jawne approval (nie verdict AI), idempotency, rate limit, walidacja offset końcowego i dedup względem GET Clips; zapis clip_id/url/edit_url.
+- [ ] Testy mock 202/401/403/429/timeout i autoryzowany smoke.
+
+#### [PY10] Benchmark i testy akceptacyjne pełnego pipeline
+- [x] Istnieją testy modeli, projektu, GUI smoke, MCP CRUD/peak/correlation/export mock, OpenRouter STT i LLM mocks, downloader komendy, FFmpeg cutter, waveform i logowanie (`tests/`).
+- [ ] Uruchomić zestaw testów i zapisać wyniki/commit; testy są tylko potwierdzone w źródłach.
+- [ ] Gold set w PL, holdout, benchmark precision/recall, IoU, granice, FP/h, transfer i koszt, porównanie trybu chat-first z full VOD; nie ma dowodu pomiarów.
+- [ ] E2E offline całego pipeline, testy braku czatu/pików, awarii CLI/HTTP/429, retry i resume; test Windows/Linux, security i retencja; smoke z autoryzacją.
