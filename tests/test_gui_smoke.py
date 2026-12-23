@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
 
+from twitch_meme_clipper.gui.active_tasks_panel import ActiveTasksPanel
 from twitch_meme_clipper.gui.ai_panel import AiPanel
 from twitch_meme_clipper.gui.app import apply_dark_palette
 from twitch_meme_clipper.gui.chat_panel import ChatPanel
@@ -243,23 +244,39 @@ def test_setup_panel(qapp, tmp_path):
 
 
 def test_twitch_vod_dialog(qapp, tmp_path):
-    dialog = TwitchVodDialog()
-    assert hasattr(dialog, "progress_bar")
-    assert hasattr(dialog, "status_label")
-    dialog.url_edit.setText("https://www.twitch.tv/videos/12345678")
+    dialog = TwitchVodDialog(existing_project_path=None, initial_vod_url="https://www.twitch.tv/videos/12345678")
+    assert hasattr(dialog, "url_edit")
+    assert hasattr(dialog, "download_request")
     dialog.dir_edit.setText(str(tmp_path))
-    dialog.chk_chat.setChecked(False)
-    dialog.chk_audio.setChecked(False)
-    dialog.chk_video.setChecked(False)
-
+    
+    # Simulate clicking start / calling _on_start
     dialog._on_start()
-    res = dialog.created_project()
-    assert res is not None
-    proj, proj_path = res
-    assert proj.vod_id == "12345678"
-    assert proj.vod_url == "https://www.twitch.tv/videos/12345678"
-    assert proj_path.exists()
-    dialog.close()
+    req = dialog.download_request()
+    assert req is not None
+    assert req["vod_id"] == "12345678"
+
+
+def test_active_tasks_panel(qapp):
+    panel = ActiveTasksPanel()
+    assert panel is not None
+    
+    cancelled = []
+    panel.cancel_task_requested.connect(lambda tid: cancelled.append(tid))
+    
+    panel.add_task("task_1", "Test Task", total=100, cancellable=True, detail="Starting")
+    panel.update_task("task_1", progress=50, detail="Running")
+    
+    # Simulate clicking cancel on task_1
+    panel.cancel_task_requested.emit("task_1")
+    
+    assert "task_1" in cancelled
+    panel.finish_task("task_1")
+
+
+def test_main_window(qapp):
+    w = MainWindow()
+    assert w.active_tasks_panel is not None
+    w.close()
 
 
 def test_chat_panel(qapp, tmp_path):

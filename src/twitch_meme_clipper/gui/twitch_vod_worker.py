@@ -36,6 +36,11 @@ class TwitchDownloadWorker(QThread):
         self.download_audio = download_audio
         self.download_video = download_video
         self.cli_bin = cli_bin
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        logger.info("Cancellation requested for TwitchDownloadWorker VOD %s", self.vod_id)
 
     def run(self) -> None:
         logger.info("Starting TwitchDownloadWorker for VOD %s in %s", self.vod_id, self.project_dir)
@@ -60,10 +65,15 @@ class TwitchDownloadWorker(QThread):
 
             total_steps = len(steps)
             if total_steps == 0:
-                self.finished_downloads.emit(results)
+                if not self._cancelled:
+                    self.finished_downloads.emit(results)
                 return
 
             for step_idx, (step_type, target_path, cmd) in enumerate(steps):
+                if self._cancelled:
+                    logger.info("TwitchDownloadWorker cancelled before step %s", step_type)
+                    return
+
                 self.progress_percent.emit(-1)
                 step_name_map = {"chat": "czatu", "audio": "audio", "video": "wideo"}
                 step_desc = step_name_map.get(step_type, step_type)
@@ -71,6 +81,8 @@ class TwitchDownloadWorker(QThread):
 
                 def make_on_output(s_idx: int, t_steps: int):
                     def on_output(line: str) -> None:
+                        if self._cancelled:
+                            return
                         pct = extract_progress_percent(line)
                         if pct is not None:
                             overall = int(((s_idx + pct / 100.0) / t_steps) * 100)
@@ -81,6 +93,10 @@ class TwitchDownloadWorker(QThread):
 
                 run_download_command(cmd, on_output=make_on_output(step_idx, total_steps))
 
+                if self._cancelled:
+                    logger.info("TwitchDownloadWorker cancelled during step %s", step_type)
+                    return
+
                 if step_type == "chat":
                     results["chat_path"] = str(target_path)
                 elif step_type == "audio":
@@ -88,9 +104,16 @@ class TwitchDownloadWorker(QThread):
                 elif step_type == "video":
                     results["video_path"] = str(target_path)
 
+            if self._cancelled:
+                logger.info("TwitchDownloadWorker cancelled at finish")
+                return
+
             self.progress_percent.emit(100)
             logger.info("TwitchDownloadWorker finished successfully: %s", results)
             self.finished_downloads.emit(results)
         except Exception as exc:
+            if self._cancelled:
+                logger.info("TwitchDownloadWorker encountered exception after cancellation: %s", exc)
+                return
             logger.exception("TwitchDownloadWorker failed")
             self.error.emit(str(exc))

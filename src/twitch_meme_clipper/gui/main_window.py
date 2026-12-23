@@ -3,6 +3,7 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from twitch_meme_clipper.ai.meme_evaluator import approve_clip, invalidate_approval_if_changed
+from twitch_meme_clipper.gui.active_tasks_panel import ActiveTasksPanel
 from twitch_meme_clipper.gui.ai_panel import AiPanel
 from twitch_meme_clipper.gui.ai_worker import AiBatchWorker, AiWorker
 from twitch_meme_clipper.gui.chat_panel import ChatPanel
@@ -37,8 +39,8 @@ from twitch_meme_clipper.gui.export_worker import ExportJob, ExportWorker
 from twitch_meme_clipper.gui.playback_controls import PlaybackControlsWidget
 from twitch_meme_clipper.gui.player_widget import PlayerWidget
 from twitch_meme_clipper.gui.setup_panel import SetupPanel
-from twitch_meme_clipper.gui.task_progress_widget import TaskProgressWidget
 from twitch_meme_clipper.gui.twitch_vod_dialog import TwitchVodDialog
+from twitch_meme_clipper.gui.twitch_vod_worker import TwitchDownloadWorker
 from twitch_meme_clipper.media.ffprobe import probe_media
 from twitch_meme_clipper.models import (
     ClipProject,
@@ -179,7 +181,18 @@ class MainWindow(QMainWindow):
         from twitch_meme_clipper.gui.projects_panel import ProjectsPanel
         self.projects_panel = ProjectsPanel(self)
         self.projects_panel.project_selected.connect(lambda p: self.load_project_file(Path(p)))
-        splitter.addWidget(self.projects_panel)
+        self.projects_panel.new_project_requested.connect(self.open_twitch_vod_dialog)
+        self.projects_panel.redownload_project_requested.connect(self.redownload_project_media)
+        self.projects_panel.delete_project_requested.connect(self.delete_project_dialog)
+
+        left_panel_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        left_panel_splitter.addWidget(self.projects_panel)
+        self.active_tasks_panel = ActiveTasksPanel(self)
+        self.active_tasks_panel.cancel_task_requested.connect(self.cancel_task)
+        left_panel_splitter.addWidget(self.active_tasks_panel)
+        left_panel_splitter.setSizes([560, 140])
+
+        splitter.addWidget(left_panel_splitter)
 
         # Left side: vertical splitter (top = player + controls, bottom = synchronized chat)
         left_splitter = QSplitter(Qt.Orientation.Vertical, self)
@@ -219,14 +232,11 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.right_tab_widget)
         splitter.setSizes([220, 620, 460])
 
-        # Global TaskProgressWidget at bottom
-        self.task_progress = TaskProgressWidget(self)
-        self.task_progress.cancel_requested.connect(self.cancel_active_task)
-        outer_layout.addWidget(self.task_progress)
+        # Global TaskProgressWidget removed in favor of active_tasks_panel
+        self._tasks: dict[str, tuple[object, Callable[[], None] | None]] = {}
 
         self.ai_panel.apply_settings(self.setup_panel.get_settings())
         self.setup_panel.settings_saved.connect(self.on_setup_saved)
-        self.projects_panel.delete_project_requested.connect(self.delete_project_dialog)
         self.refresh_projects_list()
 
         # Playback & player connections
@@ -374,15 +384,26 @@ class MainWindow(QMainWindow):
             self.load_media(self.current_media_path, is_clip_preview=False)
 
     def open_twitch_vod_dialog(self) -> None:
-        self._run_twitch_vod_dialog("")
-
-    def redownload_project_media(self) -> None:
         initial_url = (
             self.current_project.vod_url
             if self.current_project and self.current_project.vod_url
             else ""
         )
         self._run_twitch_vod_dialog(initial_url)
+
+    def redownload_project_media(self, proj_path_str: str | None = None) -> None:
+        target_path = Path(proj_path_str) if proj_path_str else self.project_path
+        initial_url = ""
+        if target_path and target_path.exists():
+            try:
+                proj = load_project(target_path)
+                if proj.vod_url:
+                    initial_url = proj.vod_url
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Could not read project vod_url: %s", exc)
+        if not initial_url and self.current_project and self.current_project.vod_url:
+            initial_url = self.current_project.vod_url
+        self._run_twitch_vod_dialog(initial_url, existing_project_path=target_path)
 
     def refresh_projects_list(self) -> int:
         projects_dir_str = self.setup_panel.get_settings().get(
@@ -391,15 +412,87 @@ class MainWindow(QMainWindow):
         projects_dir = Path(projects_dir_str)
         return self.projects_panel.refresh(projects_dir, self.project_path)
 
-    def _run_twitch_vod_dialog(self, initial_url: str) -> None:
-        logger.info("Opening Twitch VOD dialog (initial_url=%s)", initial_url)
-        dlg = TwitchVodDialog(self, initial_vod_url=initial_url)
+    def _run_twitch_vod_dialog(self, initial_url: str, existing_project_path: Path | None = None) -> None:
+        logger.info("Opening Twitch VOD dialog (initial_url=%s, existing=%s)", initial_url, existing_project_path)
+        dlg = TwitchVodDialog(self, initial_vod_url=initial_url, existing_project_path=existing_project_path)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            res = dlg.created_project()
-            if res:
-                _proj, proj_path = res
+            req = dlg.download_request()
+            if req:
+                proj_path = req["project_path"]
                 self.load_project_file(proj_path)
+                if req.get("download_chat") or req.get("download_audio") or req.get("download_video"):
+                    self._start_vod_download(req)
+
+    def cancel_task(self, task_id: str) -> None:
+        if task_id in self._tasks:
+            _worker, cancel_fn = self._tasks[task_id]
+            if cancel_fn:
+                try:
+                    cancel_fn()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Error cancelling task: %s", exc)
+            self.statusBar().showMessage(f"Anulowano zadanie {task_id}", 4000)
+
+    def _start_vod_download(self, req: dict) -> None:
+        task_id = f"vod_{uuid.uuid4().hex[:6]}"
+        worker = TwitchDownloadWorker(
+            vod_id=req["vod_id"],
+            project_dir=req["project_dir"],
+            download_chat=req["download_chat"],
+            download_audio=req["download_audio"],
+            download_video=req["download_video"],
+            cli_bin=req["cli_bin"],
+            parent=self,
+        )
+        self._tasks[task_id] = (worker, worker.cancel)
+        self.active_tasks_panel.add_task(
+            task_id, f"Pobieranie VOD {req['vod_id']}", total=100, cancellable=True, detail="Uruchamianie..."
+        )
+
+        def on_prog(pct: int, msg: str) -> None:
+            self.active_tasks_panel.update_task(task_id, progress=pct, detail=msg)
+
+        def on_finished(results: dict) -> None:
+            if task_id in self._tasks:
+                del self._tasks[task_id]
+            self.active_tasks_panel.finish_task(task_id)
+            worker.deleteLater()
+
+            proj_path = req["project_path"]
+            try:
+                proj = load_project(proj_path)
+                if req.get("download_chat") and results.get("chat_path"):
+                    proj.chat_path = results.get("chat_path")
+                if req.get("download_audio") and results.get("audio_path"):
+                    proj.audio_path = results.get("audio_path")
+                if req.get("download_video") and results.get("video_path"):
+                    proj.video_path = results.get("video_path")
+                
+                new_src = results.get("video_path") or results.get("audio_path")
+                if new_src:
+                    proj.source_media_path = new_src
+                
+                save_project(proj, proj_path)
                 self.refresh_projects_list()
+                if self.project_path and self.project_path.resolve() == proj_path.resolve():
+                    self.load_project_file(proj_path)
+                self.statusBar().showMessage("Pobieranie VOD zakończone sukcesem.", 5000)
+            except Exception as exc:
+                logger.exception("Failed to update project after VOD download")
+                self.error_handler.report("Błąd zapisu projektu po pobraniu", exc)
+
+        def on_error(msg: str) -> None:
+            if task_id in self._tasks:
+                del self._tasks[task_id]
+            self.active_tasks_panel.finish_task(task_id)
+            worker.deleteLater()
+            self.error_handler.report("Błąd pobierania VOD", msg)
+
+        worker.progress_percent.connect(lambda p: on_prog(p, getattr(worker, 'current_detail', '')))
+        worker.progress_text.connect(lambda txt: self.active_tasks_panel.update_task(task_id, detail=txt))
+        worker.finished_downloads.connect(on_finished)
+        worker.error.connect(on_error)
+        worker.start()
 
     def load_project_dialog(self) -> None:
         start_dir = self.setup_panel.get_settings().get(
@@ -767,8 +860,10 @@ class MainWindow(QMainWindow):
 
         chat_path = Path(self.current_project.chat_path)
         self.clips_panel.btn_detect_chat.setEnabled(False)
-        self.task_progress.start_task(
-            "Wyszukiwanie rokujących fragmentów (Czat)",
+        task_id = f"chat_{uuid.uuid4().hex[:6]}"
+        self.active_tasks_panel.add_task(
+            task_id,
+            "Detekcja pików czatu",
             total=0,
             cancellable=False,
             detail=f"Skanowanie {chat_path.name}...",
@@ -781,11 +876,12 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self._active_worker = worker
-        self._active_cancel_fn = None
+        self._tasks[task_id] = (worker, None)
 
         def on_ready(peaks: list) -> None:
             self.clips_panel.btn_detect_chat.setEnabled(True)
-            self.task_progress.finish_task()
+            self.active_tasks_panel.finish_task(task_id)
+            self._tasks.pop(task_id, None)
             self._active_worker = None
             worker.deleteLater()
             if not peaks:
@@ -823,7 +919,8 @@ class MainWindow(QMainWindow):
 
         def on_err(msg: str) -> None:
             self.clips_panel.btn_detect_chat.setEnabled(True)
-            self.task_progress.finish_task()
+            self.active_tasks_panel.finish_task(task_id)
+            self._tasks.pop(task_id, None)
             self._active_worker = None
             worker.deleteLater()
             self.error_handler.report("Błąd analizy czatu", msg)
@@ -864,10 +961,12 @@ class MainWindow(QMainWindow):
         ]
 
         worker = ClipDownloadBatchWorker(jobs, cli_bin=cli_bin, parent=self)
+        dl_task_id = f"dl_{uuid.uuid4().hex[:6]}"
         self._active_worker = worker
-        self._active_cancel_fn = worker.cancel
-        self.task_progress.start_task(
-            f"Pobieranie {media_type} ({len(jobs)} obiektów)",
+        self._tasks[dl_task_id] = (worker, worker.cancel)
+        self.active_tasks_panel.add_task(
+            dl_task_id,
+            f"Pobieranie {media_type} ({len(jobs)})",
             total=100,
             cancellable=True,
             detail="Uruchamianie TwitchDownloaderCLI...",
@@ -877,7 +976,9 @@ class MainWindow(QMainWindow):
         batch_errors: list[str] = []
 
         def on_prog(idx: int, total: int, pct: int, detail: str) -> None:
-            self.task_progress.update_progress(idx, total, detail=detail, percent=pct)
+            self.active_tasks_panel.update_task(
+                dl_task_id, idx, total, detail=detail, percent=pct
+            )
 
         def on_done_clip(cid: str, out_str: str) -> None:
             clip = self._find_clip(cid)
@@ -890,9 +991,10 @@ class MainWindow(QMainWindow):
             self.error_handler.report("Błąd pobierania", f"Klip {cid}: {msg}", show_dialog=False)
 
         def on_finished(ok: int, fail: int) -> None:
-            self.task_progress.finish_task()
+            self.active_tasks_panel.finish_task(dl_task_id)
+            self._tasks.pop(dl_task_id, None)
             self._active_worker = None
-            self._active_cancel_fn = None
+            worker.deleteLater()
             self.clips_panel.set_clips(self.clips)
             self._autosave_project()
             self.statusBar().showMessage(
@@ -1217,18 +1319,22 @@ class MainWindow(QMainWindow):
 
         worker = ExportWorker(jobs, parent=self)
         self.export_worker = worker
+        exp_task_id = f"exp_{uuid.uuid4().hex[:6]}"
         self._active_worker = worker
-        self._active_cancel_fn = worker.cancel
+        self._tasks[exp_task_id] = (worker, worker.cancel)
 
-        self.task_progress.start_task(
-            f"Eksport klipów ({len(jobs)} obiektów)",
+        self.active_tasks_panel.add_task(
+            exp_task_id,
+            f"Eksport klipów ({len(jobs)})",
             total=len(jobs),
             cancellable=True,
             detail="Start eksportu FFmpeg...",
         )
 
         def on_prog(cur: int, total: int, title: str) -> None:
-            self.task_progress.update_progress(cur, total, detail=f"{cur}/{total}: {title}")
+            self.active_tasks_panel.update_task(
+                exp_task_id, cur, total, detail=f"{cur}/{total}: {title}"
+            )
 
         def on_exported(cid: str, out_str: str) -> None:
             clip = self._find_clip(cid)
@@ -1246,20 +1352,20 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg, 6000)
 
         def on_all_done() -> None:
-            self.task_progress.finish_task()
+            self.active_tasks_panel.finish_task(exp_task_id)
+            self._tasks.pop(exp_task_id, None)
             self.export_worker = None
             self._active_worker = None
-            self._active_cancel_fn = None
+            worker.deleteLater()
             self.clips_panel.set_clips(self.clips)
             self._autosave_project()
             exported_ok = len(jobs) - len(batch_errors)
             if batch_errors:
                 self.error_handler.report_batch_summary("Błędy eksportu klipów", exported_ok, batch_errors)
-            self.statusBar().showMessage(f"Eksport zakończony. Pomyślnie wyeksportowano {exported_ok}/{len(jobs)} klipów.", 6000)
-            self.export_worker = None
-            self._active_worker = None
-            self._active_cancel_fn = None
-            self.statusBar().showMessage("Eksport klipów zakończony.", 5000)
+            self.statusBar().showMessage(
+                f"Eksport zakończony. Pomyślnie wyeksportowano {exported_ok}/{len(jobs)} klipów.",
+                6000,
+            )
 
         worker.progress.connect(on_prog)
         worker.clip_exported.connect(on_exported)
