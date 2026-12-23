@@ -44,15 +44,12 @@ class _OAuthCallbackWaiter(QThread):
         self.expected_state = expected_state
         self.port = port
         self._stop_event = threading.Event()
-        self._server: HTTPServer | None = None
 
     def stop(self) -> None:
+        # Do NOT call HTTPServer.shutdown() here — shutdown() blocks forever unless serve_forever() is used.
+        # handle_request() respects socket timeout (0.25s), so setting _stop_event exits the loop cleanly.
         self._stop_event.set()
-        if self._server is not None:
-            try:
-                self._server.shutdown()
-            except OSError as exc:
-                logger.debug("OAuth server shutdown ignored: %s", exc)
+        self.requestInterruption()
 
     def run(self) -> None:
         waiter = self
@@ -85,21 +82,27 @@ class _OAuthCallbackWaiter(QThread):
             def log_message(self, format: str, *args) -> None:
                 return
 
+        server: HTTPServer | None = None
         try:
-            self._server = HTTPServer(("127.0.0.1", self.port), _Handler)
-            self._server.timeout = 0.5
+            server = HTTPServer(("127.0.0.1", self.port), _Handler)
+            server.timeout = 0.25
             while not self._stop_event.is_set() and not self.isInterruptionRequested():
-                self._server.handle_request()
+                server.handle_request()
         except OSError as exc:
-            self.error.emit(f"Nie udało się uruchomić lokalnego serwera OAuth (port {self.port}): {exc}")
+            if not self._stop_event.is_set():
+                self.error.emit(
+                    f"Nie udało się uruchomić lokalnego serwera OAuth (port {self.port}): {exc}"
+                )
             return
         finally:
-            if self._server is not None:
+            if server is not None:
                 try:
-                    self._server.server_close()
+                    server.server_close()
                 except OSError as exc:
                     logger.debug("OAuth server_close ignored: %s", exc)
 
+        if self._stop_event.is_set() and "code" not in captured and "error" not in captured:
+            return
         if "error" in captured:
             self.error.emit(captured["error"])
         elif "code" in captured:
@@ -107,6 +110,50 @@ class _OAuthCallbackWaiter(QThread):
                 self.error.emit("Niezgodny parametr 'state' w odpowiedzi OAuth (możliwy CSRF).")
             else:
                 self.code_received.emit(captured["code"], captured.get("state", ""))
+
+
+class _TokenExchangeWorker(QThread):
+    """Exchanges authorization code for access token and validates it off the GUI thread."""
+
+    succeeded = Signal(object, str)  # TokenInfo, user_login
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        client_id: str,
+        code: str,
+        redirect_uri: str,
+        code_verifier: str,
+        client_secret: str | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.client_id = client_id
+        self.code = code
+        self.redirect_uri = redirect_uri
+        self.code_verifier = code_verifier
+        self.client_secret = client_secret
+
+    def run(self) -> None:
+        try:
+            token = exchange_code_for_token(
+                client_id=self.client_id,
+                code=self.code,
+                redirect_uri=self.redirect_uri,
+                code_verifier=self.code_verifier,
+                client_secret=self.client_secret,
+            )
+            info = validate_token(token.access_token)
+            token.user_id = str(info.get("user_id", ""))
+            token.client_id = str(info.get("client_id", self.client_id))
+            user_login = str(info.get("login", ""))
+            if not self.isInterruptionRequested():
+                self.succeeded.emit(token, user_login)
+        except Exception as exc:
+            logger.exception("Twitch OAuth exchange failed")
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
 
 
 class TwitchOAuthDialog(QDialog):
@@ -131,6 +178,7 @@ class TwitchOAuthDialog(QDialog):
         self.token_info: TokenInfo | None = None
         self.user_login: str = ""
         self._waiter: _OAuthCallbackWaiter | None = None
+        self._exchange_worker: _TokenExchangeWorker | None = None
 
         self._init_ui()
 
@@ -154,6 +202,7 @@ class TwitchOAuthDialog(QDialog):
         layout.addLayout(form)
 
         self.status_label = QLabel("Gotowy do autoryzacji.", self)
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
         btn_row = QHBoxLayout()
@@ -215,28 +264,51 @@ class TwitchOAuthDialog(QDialog):
         self.status_label.setText(f"Błąd callbacku: {msg}")
 
     def _exchange_and_accept(self, code: str) -> None:
+        if self._exchange_worker is not None and self._exchange_worker.isRunning():
+            return
         self.status_label.setText("Wymiana kodu na token dostępowy...")
-        try:
-            token = exchange_code_for_token(
-                client_id=self.client_id,
-                code=code,
-                redirect_uri=self.redirect_uri,
-                code_verifier=self.code_verifier,
-                client_secret=self.client_secret,
-            )
-            info = validate_token(token.access_token)
-            token.user_id = str(info.get("user_id", ""))
-            token.client_id = str(info.get("client_id", self.client_id))
-            self.user_login = str(info.get("login", ""))
-            self.token_info = token
-            self.accept()
-        except Exception as exc:
-            logger.exception("Twitch OAuth exchange failed")
-            QMessageBox.critical(self, "Błąd autoryzacji Twitch", str(exc))
-            self.status_label.setText(f"Błąd autoryzacji: {exc}")
+        self.btn_open_browser.setEnabled(False)
+        self.btn_manual.setEnabled(False)
 
-    def closeEvent(self, event) -> None:
+        worker = _TokenExchangeWorker(
+            client_id=self.client_id,
+            code=code,
+            redirect_uri=self.redirect_uri,
+            code_verifier=self.code_verifier,
+            client_secret=self.client_secret,
+            parent=self,
+        )
+        self._exchange_worker = worker
+
+        def on_ok(token: TokenInfo, login: str) -> None:
+            self.token_info = token
+            self.user_login = login
+            self.accept()
+
+        def on_err(err_msg: str) -> None:
+            self.btn_open_browser.setEnabled(True)
+            self.btn_manual.setEnabled(True)
+            QMessageBox.critical(self, "Błąd autoryzacji Twitch", err_msg)
+            self.status_label.setText(f"Błąd autoryzacji: {err_msg}")
+
+        worker.succeeded.connect(on_ok)
+        worker.failed.connect(on_err)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _stop_threads(self) -> None:
         if self._waiter is not None:
             self._waiter.stop()
             self._waiter.wait(1000)
+            self._waiter = None
+        if self._exchange_worker is not None and self._exchange_worker.isRunning():
+            self._exchange_worker.requestInterruption()
+            self._exchange_worker.wait(1000)
+
+    def done(self, result: int) -> None:
+        self._stop_threads()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._stop_threads()
         super().closeEvent(event)
