@@ -12,11 +12,13 @@ logger = logging.getLogger(__name__)
 SERVICE_NAME = "TwitchMemeClipper"
 
 KEY_OPENROUTER_API_KEY = "openrouter_api_key"
+KEY_TWITCH_CLIENT_SECRET = "twitch_client_secret"
 KEY_TWITCH_ACCESS_TOKEN = "twitch_access_token"
 KEY_TWITCH_REFRESH_TOKEN = "twitch_refresh_token"
 
 SECRET_KEYS = (
     KEY_OPENROUTER_API_KEY,
+    KEY_TWITCH_CLIENT_SECRET,
     KEY_TWITCH_ACCESS_TOKEN,
     KEY_TWITCH_REFRESH_TOKEN,
 )

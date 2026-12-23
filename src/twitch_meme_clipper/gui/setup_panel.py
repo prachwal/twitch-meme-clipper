@@ -23,6 +23,7 @@ from twitch_meme_clipper.media.twitch_downloader import resolve_twitch_downloade
 from twitch_meme_clipper.storage.secret_store import (
     KEY_OPENROUTER_API_KEY,
     KEY_TWITCH_ACCESS_TOKEN,
+    KEY_TWITCH_CLIENT_SECRET,
     KEY_TWITCH_REFRESH_TOKEN,
     delete_secret,
     get_secret,
@@ -116,6 +117,13 @@ class SetupPanel(QWidget):
         self.twitch_client_id_edit.setPlaceholderText("Client ID aplikacji z dev.twitch.tv")
         twitch_layout.addRow("Twitch Client ID:", self.twitch_client_id_edit)
 
+        self.twitch_client_secret_edit = QLineEdit()
+        self.twitch_client_secret_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.twitch_client_secret_edit.setPlaceholderText(
+            "Opcjonalne (wymagane dla aplikacji Confidential na dev.twitch.tv)"
+        )
+        twitch_layout.addRow("Twitch Client Secret:", self.twitch_client_secret_edit)
+
         self.twitch_allowed_edit = QLineEdit()
         self.twitch_allowed_edit.setPlaceholderText("Opcjonalnie: dozwolone broadcaster_id (po przecinku)")
         twitch_layout.addRow("Dozwolone kanały:", self.twitch_allowed_edit)
@@ -202,6 +210,7 @@ class SetupPanel(QWidget):
         default_proj = str(self._settings.value("default_projects_dir", str(Path.cwd() / "projects")))
 
         twitch_client_id = str(self._settings.value("twitch_client_id", ""))
+        twitch_client_secret = get_secret(KEY_TWITCH_CLIENT_SECRET)
         twitch_allowed = str(self._settings.value("twitch_allowed_channels", ""))
 
         self.api_key_edit.setText(api_key)
@@ -213,6 +222,7 @@ class SetupPanel(QWidget):
         self.ffmpeg_edit.setText(ffmpeg_val)
         self.projects_dir_edit.setText(default_proj)
         self.twitch_client_id_edit.setText(twitch_client_id)
+        self.twitch_client_secret_edit.setText(twitch_client_secret)
         self.twitch_allowed_edit.setText(twitch_allowed)
         self._refresh_twitch_auth_label()
 
@@ -231,11 +241,18 @@ class SetupPanel(QWidget):
 
     def _login_twitch_oauth(self) -> None:
         client_id = self.twitch_client_id_edit.text().strip()
+        client_secret = self.twitch_client_secret_edit.text().strip()
         if not client_id:
             QMessageBox.warning(self, "Brak Client ID", "Wpisz Twitch Client ID przed logowaniem.")
             return
-        dlg = TwitchOAuthDialog(client_id=client_id, parent=self)
+        dlg = TwitchOAuthDialog(
+            client_id=client_id,
+            client_secret=client_secret or None,
+            parent=self,
+        )
         if dlg.exec() and dlg.token_info is not None:
+            if client_secret:
+                set_secret(KEY_TWITCH_CLIENT_SECRET, client_secret)
             set_secret(KEY_TWITCH_ACCESS_TOKEN, dlg.token_info.access_token)
             if dlg.token_info.refresh_token:
                 set_secret(KEY_TWITCH_REFRESH_TOKEN, dlg.token_info.refresh_token)
@@ -275,6 +292,7 @@ class SetupPanel(QWidget):
             "ffmpeg_bin": self.ffmpeg_edit.text().strip(),
             "default_projects_dir": self.projects_dir_edit.text().strip(),
             "twitch_client_id": self.twitch_client_id_edit.text().strip(),
+            "twitch_client_secret": self.twitch_client_secret_edit.text().strip(),
             "twitch_allowed_channels": allowed_channels,
             "twitch_user_id": str(self._settings.value("twitch_user_id", "")),
             "twitch_user_login": str(self._settings.value("twitch_user_login", "")),
@@ -293,6 +311,11 @@ class SetupPanel(QWidget):
         else:
             delete_secret(KEY_OPENROUTER_API_KEY)
             self._settings.remove("openrouter_api_key")
+
+        if cfg["twitch_client_secret"]:
+            set_secret(KEY_TWITCH_CLIENT_SECRET, cfg["twitch_client_secret"])
+        else:
+            delete_secret(KEY_TWITCH_CLIENT_SECRET)
 
         self._settings.setValue("openrouter_stt_model", cfg["stt_model"])
         self._settings.setValue("openrouter_language", cfg["language"])

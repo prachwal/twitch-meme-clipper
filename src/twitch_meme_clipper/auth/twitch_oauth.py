@@ -60,7 +60,12 @@ def exchange_code_for_token(
     client = httpx.Client(transport=transport) if transport else httpx.Client()
     try:
         resp = client.post("https://id.twitch.tv/oauth2/token", data=data)
-        resp.raise_for_status()
+        if resp.is_error:
+            raise httpx.HTTPStatusError(
+                f"Twitch OAuth token error ({resp.status_code}): {resp.text}",
+                request=resp.request,
+                response=resp,
+            )
         res_json = resp.json()
         return TokenInfo(
             access_token=res_json.get("access_token", ""),
@@ -100,7 +105,12 @@ def refresh_access_token(
     client = httpx.Client(transport=transport) if transport else httpx.Client()
     try:
         resp = client.post("https://id.twitch.tv/oauth2/token", data=data)
-        resp.raise_for_status()
+        if resp.is_error:
+            raise httpx.HTTPStatusError(
+                f"Twitch OAuth token error ({resp.status_code}): {resp.text}",
+                request=resp.request,
+                response=resp,
+            )
         res_json = resp.json()
         return TokenInfo(
             access_token=res_json.get("access_token", ""),

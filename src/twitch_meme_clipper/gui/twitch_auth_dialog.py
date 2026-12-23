@@ -115,6 +115,7 @@ class TwitchOAuthDialog(QDialog):
     def __init__(
         self,
         client_id: str,
+        client_secret: str | None = None,
         redirect_uri: str = DEFAULT_REDIRECT_URI,
         parent: QWidget | None = None,
     ) -> None:
@@ -123,6 +124,7 @@ class TwitchOAuthDialog(QDialog):
         self.setMinimumWidth(520)
 
         self.client_id = client_id.strip()
+        self.client_secret = client_secret.strip() if client_secret else None
         self.redirect_uri = redirect_uri.strip() or DEFAULT_REDIRECT_URI
         self.code_verifier, self.code_challenge = generate_pkce_pair()
         self.state = secrets.token_urlsafe(16)
@@ -220,6 +222,7 @@ class TwitchOAuthDialog(QDialog):
                 code=code,
                 redirect_uri=self.redirect_uri,
                 code_verifier=self.code_verifier,
+                client_secret=self.client_secret,
             )
             info = validate_token(token.access_token)
             token.user_id = str(info.get("user_id", ""))
