@@ -1,0 +1,23 @@
+# Changelog
+
+Wszystkie istotne zmiany w projekcie **Twitch Meme Clipper** są dokumentowane w tym pliku.
+Format oparty o [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/) i [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-23
+
+### Dodane
+- **GUI desktopowe (PySide6)**:
+  - Ekran powitalny (*splash screen*) oraz okno **Pomoc → O programie** z wersją aplikacji (`v0.1.0`) i bezpośrednim dostępem do instrukcji (`USER_GUIDE.md`).
+  - Panel projektów z tooltipami szczegółów VOD, możliwością usuwania oraz panelem aktywnych zadań w tle (`ActiveTasksPanel`).
+  - Zsynchronizowany podgląd wideo/audio (`PlayerWidget`), oś czasu, skróty In/Out (`I`/`O`/`L`) i czat (`ChatPanel`).
+  - Wyszukiwanie kandydatów na podstawie pików reakcji widowni (`ChatPeakWorker`).
+  - Asynchroniczna i batchowa analiza AI (`OpenRouter` Whisper STT + LLM) z kolorowymi statusami w tabeli, animacją postępu oraz podglądem notatek AI i akceptacją operatora przed eksportem.
+  - Zakładka `Setup` (klucz OpenRouter, modele STT/LLM, ścieżki `TwitchDownloaderCLI`, `FFmpeg`, domyślny katalog projektów).
+- **Pipeline, CLI i MCP**:
+  - Komendy CLI `memeclip` (`doctor --json`, `run`, `review`, `publish`).
+  - Serwer MCP (`memeclip-mcp`) umożliwiający pełne sterowanie pobieraniem czatu/fragmentów i pipeline'em z poziomu LLM.
+  - Moduł detekcji pików (`chat/peak_detector.py`), selektywnego wycinania okien audio (`media/window_service.py`), cache SHA256 oraz ewaluacji memiczności (`ai/meme_evaluator.py`).
+  - Moduł `auth/twitch_oauth.py` (PKCE S256) i `pipeline/publication.py` (testowany offline/mockowo).
+- **CI/CD i Release**:
+  - Workflow GitHub Actions (`.github/workflows/ci.yml`) z testami (`pytest`) i linterem (`ruff`) na Ubuntu i Windows oraz budowaniem paczki Windows.
+  - Workflow `.github/workflows/release.yml` oraz skrypt `scripts/build_release.ps1` generujący `.exe`, `.zip` i sumy kontrolne `SHA256SUMS.txt`.

@@ -1,10 +1,13 @@
 import logging
 import sys
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
+from twitch_meme_clipper import __version__
 from twitch_meme_clipper.gui.main_window import MainWindow
+from twitch_meme_clipper.gui.splash import create_startup_splash
 from twitch_meme_clipper.logging_config import install_exception_hook, setup_logging
 
 logger = logging.getLogger(__name__)
@@ -32,14 +35,26 @@ def apply_dark_palette(app: QApplication) -> None:
 def main() -> int:
     log_file = setup_logging()
     install_exception_hook()
-    logger.info("Starting Twitch Meme Clipper GUI (log=%s)", log_file)
+    logger.info("Starting Twitch Meme Clipper GUI v%s (log=%s)", __version__, log_file)
 
     app = QApplication.instance()
     if app is None:
         app = QApplication(sys.argv)
-    
+
+    app.setApplicationName("Twitch Meme Clipper")
+    app.setApplicationVersion(__version__)
     apply_dark_palette(app)
+
+    splash = create_startup_splash(f"Ładowanie Twitch Meme Clipper v{__version__}...")
+    app.processEvents()
+
     window = MainWindow()
+    splash.showMessage(
+        "  Gotowe",
+        Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
+        QColor("#a6e3a1"),
+    )
+    app.processEvents()
 
     orig_excepthook = sys.excepthook
     def gui_excepthook(exc_type, exc_value, exc_traceback):
@@ -51,6 +66,7 @@ def main() -> int:
     sys.excepthook = gui_excepthook
 
     window.show()
+    splash.finish(window)
     return app.exec()
 
 

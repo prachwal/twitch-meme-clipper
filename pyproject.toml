@@ -16,6 +16,9 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.6",
 ]
+build = [
+    "pyinstaller>=6.10",
+]
 
 [project.scripts]
 memeclip = "twitch_meme_clipper.cli:main"

@@ -7,8 +7,8 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from twitch_meme_clipper import __version__
 from twitch_meme_clipper.ai.meme_evaluator import approve_clip, invalidate_approval_if_changed
 from twitch_meme_clipper.gui.active_tasks_panel import ActiveTasksPanel
 from twitch_meme_clipper.gui.ai_panel import AiPanel
@@ -39,6 +40,12 @@ from twitch_meme_clipper.gui.export_worker import ExportJob, ExportWorker
 from twitch_meme_clipper.gui.playback_controls import PlaybackControlsWidget
 from twitch_meme_clipper.gui.player_widget import PlayerWidget
 from twitch_meme_clipper.gui.setup_panel import SetupPanel
+from twitch_meme_clipper.gui.splash import (
+    GITHUB_REPO_URL,
+    AboutDialog,
+    create_startup_splash,
+    resolve_doc_path,
+)
 from twitch_meme_clipper.gui.twitch_vod_dialog import TwitchVodDialog
 from twitch_meme_clipper.gui.twitch_vod_worker import TwitchDownloadWorker
 from twitch_meme_clipper.media.ffprobe import probe_media
@@ -65,7 +72,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         logger.info("Initializing MainWindow")
-        self.setWindowTitle("Twitch Meme Clipper — Edytor klipów")
+        self.setWindowTitle(f"Twitch Meme Clipper v{__version__} — Edytor klipów")
         self.setMinimumSize(1180, 760)
 
         self.error_handler = CentralErrorHandler(self)
@@ -149,6 +156,26 @@ class MainWindow(QMainWindow):
         act_open_logs = QAction("Otwórz plik logów", self)
         act_open_logs.triggered.connect(self.open_logs_folder)
         file_menu.addAction(act_open_logs)
+
+        help_menu = self.menuBar().addMenu("Pomoc")
+
+        act_user_guide = QAction(
+            style.standardIcon(QStyle.StandardPixmap.SP_DialogHelpButton),
+            "Instrukcja obsługi (USER_GUIDE.md)",
+            self,
+        )
+        act_user_guide.triggered.connect(self.open_user_guide)
+        help_menu.addAction(act_user_guide)
+
+        act_splash = QAction("Pokaż ekran powitalny", self)
+        act_splash.triggered.connect(self.show_splash_screen)
+        help_menu.addAction(act_splash)
+
+        help_menu.addSeparator()
+
+        act_about = QAction(f"O programie (v{__version__})...", self)
+        act_about.triggered.connect(self.show_about_dialog)
+        help_menu.addAction(act_about)
 
         # Toolbar
         toolbar = QToolBar("Główny pasek", self)
@@ -1391,3 +1418,19 @@ class MainWindow(QMainWindow):
         worker.error.connect(on_err)
         worker.finished_all.connect(on_all_done)
         worker.start()
+
+    def open_user_guide(self) -> None:
+        guide = resolve_doc_path("USER_GUIDE.md")
+        if guide is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide)))
+        else:
+            QDesktopServices.openUrl(QUrl(f"{GITHUB_REPO_URL}/blob/main/USER_GUIDE.md"))
+
+    def show_splash_screen(self) -> None:
+        splash = create_startup_splash(f"Wersja {__version__} — Gotowy do pracy")
+        self._preview_splash = splash
+        QTimer.singleShot(2500, splash.close)
+
+    def show_about_dialog(self) -> None:
+        dlg = AboutDialog(self)
+        dlg.exec()
